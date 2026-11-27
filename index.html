@@ -1,0 +1,1981 @@
+<!DOCTYPE html>
+<html lang="bn" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>VideoVault</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      background: radial-gradient(circle at 50% 0%, #111936 0%, #07090f 45%, #040509 100%);
+      background-attachment: fixed;
+      color: #f8fafc;
+      font-family: 'Hind Siliguri', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    }
+    .glass { background: rgba(15, 19, 31, 0.78); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border: 1px solid rgba(255,255,255,0.08); }
+    .cine-card {
+      position: relative; border-radius: 20px; overflow: hidden; background: rgba(16, 20, 34, 0.92);
+      border: 1px solid rgba(255,255,255,0.09); box-shadow: 0 14px 35px -12px rgba(0,0,0,0.85);
+    }
+    .vip-card-bg {
+      background: linear-gradient(135deg, rgba(24,30,52,0.95) 0%, rgba(12,15,26,0.98) 60%, rgba(45,30,15,0.4) 100%);
+      border: 1px solid rgba(251, 191, 36, 0.22);
+      box-shadow: 0 16px 40px -15px rgba(0,0,0,0.9), inset 0 1px 0 rgba(255,255,255,0.1);
+    }
+    .shimmer { background: linear-gradient(90deg, #121624 25%, #1d2438 50%, #121624 75%); background-size: 200% 100%; animation: shim 1.4s infinite; }
+    @keyframes shim { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .nav-item { position: relative; transition: all 0.2s ease; }
+    .nav-active { color: #22d3ee; }
+    .nav-active::after {
+      content: ""; position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
+      width: 18px; height: 3px; border-radius: 99px;
+      background: linear-gradient(90deg, #22d3ee, #a855f7);
+      box-shadow: 0 0 10px rgba(34, 211, 238, 0.8);
+    }
+    #toastBox, #liveActivityPill { transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease; }
+  </style>
+</head>
+<body class="pb-24 select-none">
+
+  <!-- Smart Glass Toast Notification -->
+  <div id="toastBox" class="pointer-events-none fixed top-16 inset-x-4 z-[95] flex justify-center opacity-0 -translate-y-4">
+    <div id="toastInner" class="glass px-4 py-2.5 rounded-2xl shadow-2xl border border-cyan-400/30 flex items-center gap-2.5 max-w-sm">
+      <span id="toastIcon" class="text-base">✨</span>
+      <span id="toastMsg" class="text-xs font-semibold text-white leading-snug"></span>
+    </div>
+  </div>
+
+  <!-- Floating Live Activity & Winner Pill -->
+  <div id="liveActivityPill" class="pointer-events-none fixed bottom-[72px] left-3 z-30 opacity-0 translate-y-3">
+    <div class="glass px-3.5 py-1.5 rounded-full border border-amber-400/30 shadow-xl flex items-center gap-2 max-w-[88vw]">
+      <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0"></span>
+      <span id="liveActivityText" class="text-[11px] font-semibold text-amber-100 truncate"></span>
+    </div>
+  </div>
+
+  <!-- Maintenance Screen Overlay -->
+  <div id="maintenanceScreen" class="hidden fixed inset-0 z-[100] bg-[#07090f] flex flex-col items-center justify-center p-6 text-center space-y-4">
+    <div class="w-16 h-16 rounded-2xl bg-amber-500/20 border border-amber-400/30 flex items-center justify-center text-3xl animate-bounce">🚧</div>
+    <h2 class="text-xl font-extrabold text-amber-400">সার্ভার আপডেট চলছে</h2>
+    <p id="maintenanceMsg" class="text-sm text-gray-300 max-w-xs leading-relaxed"></p>
+  </div>
+
+  <!-- Top Header -->
+  <header class="sticky top-0 z-40 glass px-4 py-2.5 flex items-center justify-between border-b border-white/5">
+    <div class="flex items-center gap-2.5">
+      <span class="w-8 h-8 rounded-xl bg-gradient-to-tr from-pink-500 via-purple-500 to-cyan-400 flex items-center justify-center font-extrabold text-white shadow-lg shadow-cyan-500/25">▶</span>
+      <h1 id="appTitle" class="font-bold text-lg tracking-wide bg-gradient-to-r from-white via-cyan-100 to-cyan-400 bg-clip-text text-transparent">VideoVault</h1>
+    </div>
+    <div class="flex items-center gap-1.5">
+      <button id="headerChatBtn" onclick="openChatModal()" class="hidden px-2.5 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/30 text-[11px] font-bold text-cyan-300 active:scale-95 transition">💬 Chat</button>
+      <button onclick="openRequestModal()" class="px-2.5 py-1 rounded-full bg-purple-500/15 border border-purple-400/30 text-[11px] font-bold text-purple-300 active:scale-95 transition">📩 Request</button>
+      <span id="vipBadge" class="hidden px-2.5 py-1 rounded-full text-[11px] font-bold bg-gradient-to-r from-amber-400 to-orange-500 text-black shadow">👑 VIP</span>
+      <button onclick="switchTab('profile')" class="px-3 py-1 rounded-full bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1 active:scale-95 transition">
+        🪙 <span id="coinCount">0</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Daily Free Hour Countdown Banner -->
+  <div id="freeHourBanner" class="hidden mx-4 mt-3 px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2">
+    <span id="freeHourText" class="text-xs font-bold"></span>
+    <span id="freeHourClock" class="px-2.5 py-0.5 rounded-lg bg-black/40 text-xs font-extrabold font-mono">00:00</span>
+  </div>
+
+  <!-- Premium Welcome Notice -->
+  <div id="noticeBanner" class="hidden mx-4 mt-2.5 px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-cyan-500/15 via-purple-500/15 to-pink-500/15 border border-cyan-400/20 flex items-center justify-between gap-2">
+    <p id="noticeText" class="text-xs text-cyan-100 font-medium leading-relaxed"></p>
+    <button onclick="document.getElementById('noticeBanner').classList.add('hidden')" class="text-gray-400 text-lg leading-none px-1">&times;</button>
+  </div>
+
+  <!-- Search Bar -->
+  <div id="searchWrap" class="px-4 mt-3">
+    <input id="searchInput" oninput="debounceSearch()" type="text" placeholder="🔍 মুভি, সিরিজ বা #নম্বর দিয়ে খুঁজুন (বাংলা/English)..."
+      class="w-full px-4 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-sm placeholder:text-gray-400 focus:outline-none focus:border-cyan-400/60 focus:bg-white/[0.07] transition" />
+  </div>
+
+  <!-- Sparkling Non-Scrolling English Category Pills -->
+  <div id="categoryWrap" class="px-4 mt-2.5">
+    <div id="categoryBar" class="flex flex-wrap gap-1.5 items-center"></div>
+  </div>
+
+  <!-- HOME VIEW -->
+  <main id="homeView" class="px-4 mt-4 space-y-5">
+    <section id="mysteryHomeCard" class="hidden">
+      <button onclick="openMysteryModal()" class="w-full p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/20 via-pink-500/20 to-purple-500/20 border border-amber-400/35 flex items-center justify-between active:scale-[0.98] transition">
+        <div class="flex items-center gap-3 text-left">
+          <span class="text-2xl animate-bounce">🎁</span>
+          <div>
+            <div class="text-xs font-extrabold text-amber-300">মিস্ট্রি গিফট বক্স রেডি!</div>
+            <div class="text-[11px] text-gray-300">৩টি বক্স থেকে ১টি বেছে জিতে নিন ৫ থেকে ২৫ কয়েন</div>
+          </div>
+        </div>
+        <span class="px-3 py-1.5 rounded-xl bg-amber-400 text-black text-xs font-extrabold shrink-0">Open 🎁</span>
+      </button>
+    </section>
+
+    <section id="heroSection" class="hidden space-y-2">
+      <div id="heroSlider" class="flex gap-3 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory rounded-3xl"></div>
+      <div id="heroDots" class="flex justify-center gap-1.5"></div>
+    </section>
+
+    <section id="trendingSection" class="hidden">
+      <div class="flex items-center justify-between mb-2.5">
+        <h2 class="text-sm font-bold text-amber-400 flex items-center gap-1.5">🔥 ২৪ ঘণ্টার টপ ট্রেন্ডিং</h2>
+        <button onclick="switchTab('top')" class="text-[11px] text-cyan-400 font-semibold">সব দেখুন →</button>
+      </div>
+      <div id="trendingList" class="flex gap-3 overflow-x-auto no-scrollbar scroll-smooth snap-x pb-1"></div>
+    </section>
+
+    <!-- Top Banner Ad Slot (Clean, No Box) -->
+    <section id="nativeAdWrap" class="hidden"></section>
+
+    <section>
+      <h2 id="feedHeading" class="text-sm font-bold text-cyan-300 mb-3 flex items-center gap-1.5">🎬 সর্বশেষ মুভি ও ভিডিও</h2>
+      <div id="latestGrid" class="grid grid-cols-1 gap-4">
+        <div class="h-56 rounded-2xl shimmer"></div>
+        <div class="h-56 rounded-2xl shimmer"></div>
+      </div>
+      <div id="scrollSentinel" class="py-4 flex justify-center">
+        <div id="scrollSpinner" class="hidden w-6 h-6 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- TOP & WEEKLY CONTEST VIEW -->
+  <main id="topView" class="hidden px-4 mt-4 space-y-4">
+    <div class="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-white/5 border border-white/10">
+      <button onclick="switchTopSub('videos')" id="subTopVid" class="py-2 rounded-xl text-xs font-bold bg-amber-400 text-black">🔥 টপ ভিডিও</button>
+      <button onclick="switchTopSub('contest')" id="subTopContest" class="py-2 rounded-xl text-xs font-bold text-gray-300">🏆 রেফারেল কনটেস্ট</button>
+    </div>
+
+    <div id="topVideosBox" class="grid grid-cols-1 gap-4"></div>
+
+    <div id="contestBox" class="hidden space-y-4">
+      <div class="glass rounded-3xl p-4 border border-amber-400/30 bg-gradient-to-br from-amber-500/10 to-purple-500/10 space-y-2 text-center">
+        <div class="text-2xl">🏆</div>
+        <h3 class="font-bold text-base text-amber-400">সাপ্তাহিক রেফারেল প্রতিযোগিতা</h3>
+        <p id="contestPrizeText" class="text-xs text-white font-semibold"></p>
+        <p id="contestEndText" class="text-[11px] text-cyan-300"></p>
+        <div class="pt-2 flex items-center justify-center gap-3 text-xs">
+          <span class="px-3 py-1 rounded-full bg-white/10 font-bold">আপনার সাপ্তাহিক রেফার: <b id="myWeeklyRefs" class="text-amber-400">0</b></span>
+        </div>
+      </div>
+      <div id="leaderboardList" class="space-y-2"></div>
+    </div>
+  </main>
+
+  <!-- HISTORY TAB -->
+  <main id="historyView" class="hidden px-4 mt-4 space-y-4">
+    <div class="flex items-center justify-between">
+      <h2 class="text-base font-bold text-cyan-300">🕒 আপনার দেখার হিস্ট্রি</h2>
+      <button id="clearHistoryBtn" onclick="clearHistory()" class="hidden px-3 py-1 rounded-xl bg-rose-500/15 border border-rose-500/30 text-[11px] font-bold text-rose-300 active:scale-95 transition">🧹 ক্লিয়ার</button>
+    </div>
+    <div id="historyGrid" class="grid grid-cols-1 gap-4"></div>
+  </main>
+
+  <!-- SAVED / BOOKMARKS TAB -->
+  <main id="savedView" class="hidden px-4 mt-4 space-y-4">
+    <h2 class="text-base font-bold text-pink-400">❤️ আপনার সেভ করা মুভি ও ভিডিও</h2>
+    <div id="savedGrid" class="grid grid-cols-1 gap-4"></div>
+  </main>
+
+  <!-- PROFILE TAB -->
+  <main id="profileView" class="hidden px-4 mt-4 space-y-4">
+    <div id="vipCardBox" class="vip-card-bg rounded-3xl p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <div class="relative">
+            <img id="profAvatarImg" class="hidden w-14 h-14 rounded-2xl object-cover border-2 border-cyan-400/50 shadow-lg" />
+            <div id="profAvatarFallback" class="w-14 h-14 rounded-2xl bg-gradient-to-tr from-cyan-400 to-purple-500 flex items-center justify-center text-2xl font-bold text-black shadow-lg">👤</div>
+          </div>
+          <div>
+            <h3 id="profName" class="font-bold text-base text-white">User</h3>
+            <span id="profVip" class="inline-block mt-0.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-[11px] font-semibold text-emerald-300">Free Member</span>
+          </div>
+        </div>
+        <button onclick="openSupportModal()" class="px-3 py-2 rounded-xl bg-cyan-500/20 border border-cyan-400/30 text-xs font-bold text-cyan-300 active:scale-95 transition">💬 Support</button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3 text-center">
+        <div class="p-3.5 rounded-2xl bg-black/30 border border-white/5">
+          <div class="text-xs text-gray-400">মোট কয়েন</div>
+          <div id="profCoins" class="text-2xl font-extrabold text-amber-400 mt-1">0</div>
+        </div>
+        <div class="p-3.5 rounded-2xl bg-black/30 border border-white/5">
+          <div class="text-xs text-gray-400">সেভ করা ভিডিও</div>
+          <div id="profSavedCount" class="text-2xl font-extrabold text-pink-400 mt-1">0</div>
+        </div>
+      </div>
+
+      <div class="p-3.5 rounded-2xl bg-black/35 border border-amber-400/25 space-y-2">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-bold text-amber-300">🎯 ফ্রি VIP প্রোগ্রেস</span>
+          <span id="vipProgText" class="font-extrabold text-white">0 / 3 ইনভাইট</span>
+        </div>
+        <div class="w-full h-2.5 rounded-full bg-white/10 overflow-hidden">
+          <div id="vipProgBar" class="h-full rounded-full bg-gradient-to-r from-amber-400 via-orange-500 to-pink-500 transition-all duration-500" style="width: 0%"></div>
+        </div>
+        <p id="vipProgHint" class="text-[11px] text-gray-300"></p>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <button onclick="doCheckin()" class="py-3.5 rounded-2xl font-bold text-xs bg-gradient-to-r from-emerald-400 to-teal-500 text-black shadow-lg active:scale-[0.98] transition">🎁 ডেইলি চেক-ইন</button>
+        <button id="profMysteryBtn" onclick="openMysteryModal()" class="py-3.5 rounded-2xl font-bold text-xs bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-lg active:scale-[0.98] transition">🎁 Mystery Box</button>
+      </div>
+      <button onclick="buyVip()" id="buyVipBtn" class="w-full py-3.5 rounded-2xl font-bold text-sm bg-gradient-to-r from-amber-400 to-orange-500 text-black shadow-lg active:scale-[0.98] transition">👑 ১ দিনের VIP কিনুন (50 কয়েন)</button>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <button onclick="openRequestModal()" class="py-3 rounded-2xl bg-white/10 border border-white/10 text-xs font-bold text-purple-300 active:scale-95 transition">📩 মুভি রিকোয়েস্ট</button>
+        <button onclick="openSupportModal()" class="py-3 rounded-2xl bg-white/10 border border-white/10 text-xs font-bold text-cyan-300 active:scale-95 transition">🖼️ ছবিসহ সাপোর্ট</button>
+      </div>
+
+      <div class="p-3.5 rounded-2xl bg-black/30 border border-white/5 space-y-2">
+        <div id="refBonusSubtitle" class="text-xs text-gray-300 font-semibold">🔗 বন্ধুদের ইনভাইট করে কয়েন আয় করুন:</div>
+        <div class="flex gap-2">
+          <input id="refLinkInput" readonly class="flex-1 bg-black/50 px-3 py-2 rounded-xl text-xs text-gray-300 border border-white/10" />
+          <button onclick="copyRef()" class="px-4 py-2 rounded-xl bg-cyan-400 text-black text-xs font-bold active:scale-95 transition">Copy</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="taskSection" class="hidden glass rounded-3xl p-5 space-y-3">
+      <h3 class="font-bold text-sm text-amber-400">🎯 টাস্ক কমপ্লিট করে ফ্রি কয়েন আয় করুন</h3>
+      <div id="taskList" class="space-y-2.5"></div>
+    </div>
+  </main>
+
+  <!-- EDGE-TO-EDGE VIDEO DETAIL & PARTS VIEW (100% BRIGHT FULL HD THUMBNAIL) -->
+  <main id="detailView" class="hidden px-4 space-y-4">
+    <div class="relative -mx-4">
+      <img id="detThumb" class="w-full aspect-video object-cover" />
+
+      <div class="absolute top-3 inset-x-3 flex items-center justify-between">
+        <button onclick="goBackOneStep()" class="px-3.5 py-1.5 rounded-full glass text-xs font-bold text-white active:scale-95 transition">← ফিরে যান</button>
+        <div class="flex items-center gap-2">
+          <button id="detReloadThumbBtn" onclick="reloadCurrentThumb(event)" class="hidden px-3 py-1.5 rounded-full glass text-xs font-bold border border-cyan-400/40">🔄</button>
+          <button id="detSaveBtn" onclick="toggleSaveCurrent()" class="px-3 py-1.5 rounded-full glass text-xs font-bold">🤍 Save</button>
+          <button onclick="shareViralVideo()" class="px-3.5 py-1.5 rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400 text-black text-xs font-bold shadow-lg active:scale-95 transition">🚀 শেয়ার</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="pt-1 relative z-10 space-y-3">
+      <div>
+        <div class="flex flex-wrap items-center gap-1.5 mb-1.5">
+          <span id="detSerialBadge" class="hidden inline-block px-2.5 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/30 text-[11px] font-bold text-cyan-300"></span>
+          <span id="detCatBadge" class="hidden inline-block px-2.5 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/30 text-[11px] font-bold text-purple-200"></span>
+        </div>
+        <h2 id="detTitle" class="font-bold text-lg leading-snug text-white"></h2>
+        <p id="detMeta" class="text-xs text-gray-400 mt-1"></p>
+      </div>
+
+      <div id="allPartsUnlockWrap" class="hidden space-y-2">
+        <button id="btnAdUnlockAll" onclick="startAdUnlockAll()" class="w-full py-3 rounded-2xl bg-gradient-to-r from-purple-500 to-pink-500 text-white text-xs font-bold shadow-lg active:scale-[0.98] transition"></button>
+        <div class="grid grid-cols-2 gap-2">
+          <button id="btnUnlockAll" onclick="unlockAllParts()" class="py-3 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 text-black text-xs font-bold shadow-lg active:scale-[0.98] transition"></button>
+          <button id="btnInviteUnlockAll" onclick="shareViralVideo()" class="py-3 rounded-2xl bg-gradient-to-r from-emerald-400 to-cyan-400 text-black text-xs font-bold shadow-lg active:scale-[0.98] transition"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Detail Page Banner / Native Ad Slot (Clean, No Box) -->
+    <div id="detailAdWrap" class="hidden space-y-2"></div>
+
+    <div id="partTabs" class="flex gap-2 overflow-x-auto no-scrollbar pt-1"></div>
+    <div id="partsList" class="space-y-2.5"></div>
+  </main>
+
+  <!-- 18+ BENGALI AGE WARNING POPUP MODAL -->
+  <div id="age18Modal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-4 text-center border border-rose-500/40 shadow-2xl">
+      <div class="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-tr from-rose-500/30 to-pink-500/20 border border-rose-400/50 flex items-center justify-center text-3xl">🔞</div>
+      <h3 class="font-extrabold text-lg text-rose-300">১৮+ বয়স যাচাইকরণ</h3>
+      <p class="text-xs text-gray-200 leading-relaxed">
+        ⚠️ <b>সতর্কতা:</b> এই সেকশনে প্রাপ্তবয়স্ক (১৮+) কনটেন্ট রয়েছে। আপনি কি নিশ্চিত যে আপনার বয়স <b>১৮ বছর বা তার বেশি</b>?
+      </p>
+      <div class="space-y-2 pt-1">
+        <button onclick="confirmAge18()" class="w-full py-3 rounded-2xl bg-gradient-to-r from-rose-500 to-pink-600 text-white font-bold text-sm shadow-lg active:scale-[0.98] transition">✅ হ্যাঁ, আমার বয়স ১৮+ (প্রবেশ করুন)</button>
+        <button onclick="cancelAge18()" class="w-full py-2.5 rounded-2xl bg-white/10 border border-white/10 text-gray-300 font-bold text-xs active:scale-95 transition">❌ না, ফিরে যান</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LIVE CHAT MODAL (WITH SMART AI & REPLY/MENTION) -->
+  <div id="chatModal" class="hidden fixed inset-0 z-50 bg-[#07090f]/95 backdrop-blur-md flex flex-col">
+    <div class="glass px-4 py-3 flex items-center justify-between border-b border-white/10">
+      <div class="flex items-center gap-2.5">
+        <img id="chatAiHeaderAvatar" class="hidden w-9 h-9 rounded-full object-cover border border-pink-400/60 shadow" />
+        <span id="chatAiHeaderFallback" class="w-3 h-3 rounded-full bg-emerald-400 animate-pulse"></span>
+        <div>
+          <h3 class="font-bold text-sm text-cyan-300 leading-tight">💬 লাইভ চ্যাট বক্স</h3>
+          <div id="chatAiHeaderStatus" class="hidden text-[10px] text-pink-300 font-semibold flex items-center gap-1">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span><b id="chatAiHeaderName">তানহা</b> অনলাইন আছে</span>
+          </div>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="chatAdminClearBtn" onclick="adminClearChat()" class="hidden px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-500/30 text-[11px] font-bold text-rose-300">🧹 Clear</button>
+        <button onclick="goBackOneStep()" class="px-3 py-1 rounded-xl bg-white/10 text-xs font-bold text-gray-300">✕ বন্ধ করুন</button>
+      </div>
+    </div>
+
+    <div class="px-4 py-2 bg-amber-500/10 border-b border-amber-400/20 text-[11px] text-amber-200 text-center">
+      ⚠️ চ্যাটে কোনো লিংক, @username বা ফোন নম্বর শেয়ার করা সম্পূর্ণ নিষিদ্ধ!
+    </div>
+
+    <div id="chatMessagesBox" class="flex-1 overflow-y-auto p-4 space-y-2.5">
+      <p class="text-xs text-gray-400 text-center py-8">চ্যাট লোড হচ্ছে...</p>
+    </div>
+
+    <div id="chatClosedBanner" class="hidden p-3 bg-rose-500/15 border-t border-rose-500/30 text-center text-xs font-bold text-rose-300">
+      🔒 অ্যাডমিন সাময়িকভাবে লাইভ চ্যাট বন্ধ রেখেছেন।
+    </div>
+
+    <div id="chatInputWrap" class="glass p-3 border-t border-white/10 space-y-1.5">
+      <div id="chatReplyBar" class="hidden flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white/5 border-l-2 border-pink-400 text-[11px]">
+        <div class="truncate text-gray-200">↩️ <b id="chatReplyName" class="text-pink-300"></b>: <span id="chatReplyText" class="text-gray-400"></span></div>
+        <button onclick="clearChatReply()" class="text-gray-400 text-sm px-1">&times;</button>
+      </div>
+      <p id="chatErrMsg" class="hidden text-[11px] text-rose-300 font-semibold px-1"></p>
+      <div class="flex gap-2">
+        <input id="chatTextInput" type="text" maxlength="300" onkeydown="if(event.key==='Enter')sendChatMessage()" placeholder="কিছু লিখুন (মুভি খুঁজতে বা গল্প করতে)..."
+          class="flex-1 px-4 py-2.5 rounded-2xl bg-black/50 border border-white/10 text-sm focus:outline-none focus:border-cyan-400" />
+        <button id="chatSendBtn" onclick="sendChatMessage()" class="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-cyan-400 to-blue-500 text-black text-xs font-bold">পাঠান</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- UNLOCK MODAL -->
+  <div id="unlockModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-3.5 text-center">
+      <h3 class="font-bold text-base">🔓 আনলক করুন</h3>
+      <p id="unlockPartName" class="text-xs text-cyan-400 font-semibold"></p>
+      <p id="antiCheatMsg" class="hidden p-2.5 rounded-xl bg-rose-500/20 border border-rose-500/40 text-xs text-rose-300 font-semibold"></p>
+
+      <div id="adOptionsBox" class="space-y-2.5">
+        <button id="btnMonetag" onclick="startMonetagAd()" class="hidden w-full py-3.5 rounded-2xl font-bold text-sm bg-gradient-to-r from-purple-500 to-pink-500 text-white shadow-lg active:scale-[0.98] transition">📺 বিজ্ঞাপন দেখে আনলক (Monetag)</button>
+        <button id="btnDirect" onclick="startDirectAd(false)" class="hidden w-full py-3.5 rounded-2xl font-bold text-sm bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-lg active:scale-[0.98] transition">🔗 ডাইরেক্ট লিংক বিজ্ঞাপন</button>
+        <button id="btnShareUnlock" onclick="startShareUnlock()" class="hidden w-full py-3.5 rounded-2xl font-bold text-sm bg-gradient-to-r from-emerald-400 to-teal-500 text-black shadow-lg active:scale-[0.98] transition">📤 বন্ধুদের শেয়ার করে ফ্রি আনলক</button>
+        <button id="btnCoinUnlock" onclick="unlockWithCoin()" class="w-full py-3.5 rounded-2xl font-bold text-sm bg-gradient-to-r from-amber-400 to-orange-500 text-black shadow-lg active:scale-[0.98] transition">🪙 ১০ কয়েন দিয়ে আনলক</button>
+      </div>
+
+      <div id="timerBox" class="hidden py-4 space-y-2">
+        <div class="text-3xl font-extrabold text-amber-400 animate-pulse" id="timerSec">15s</div>
+        <p id="timerHint" class="text-xs text-gray-300 leading-relaxed">বিজ্ঞাপনের পেজে নির্ধারিত সময় অপেক্ষা করে তারপর এখানে ফিরে আসুন। আগে ফিরে আসলে আনলক হবে না!</p>
+      </div>
+
+      <button onclick="goBackOneStep()" class="text-xs text-gray-400 pt-1">বাতিল করুন</button>
+    </div>
+  </div>
+
+  <!-- VIDEO REQUEST MODAL -->
+  <div id="requestModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-3.5">
+      <div class="flex justify-between items-center">
+        <h3 class="font-bold text-base text-purple-300">📩 মুভি / ভিডিও রিকোয়েস্ট করুন</h3>
+        <button onclick="goBackOneStep()" class="text-gray-400 text-xl">&times;</button>
+      </div>
+      <p class="text-xs text-gray-400">আপনার পছন্দের কোনো মুভি বা সিরিজ না পেলে নাম লিখে পাঠান, আমরা দ্রুত আপলোড করবো!</p>
+      <input id="reqTitleInput" type="text" placeholder="মুভি বা সিরিজের নাম লিখুন..." class="w-full px-4 py-3 rounded-2xl bg-black/50 border border-white/10 text-sm focus:outline-none focus:border-purple-400"/>
+      <button onclick="submitRequest()" class="w-full py-3 rounded-2xl bg-gradient-to-r from-purple-500 to-pink-500 text-white font-bold text-sm active:scale-[0.98] transition">🚀 রিকোয়েস্ট পাঠান</button>
+    </div>
+  </div>
+
+  <!-- SUPPORT MODAL -->
+  <div id="supportModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-3.5">
+      <div class="flex justify-between items-center">
+        <h3 class="font-bold text-base text-cyan-300">💬 অ্যাডমিন সাপোর্ট</h3>
+        <button onclick="goBackOneStep()" class="text-gray-400 text-xl">&times;</button>
+      </div>
+      <textarea id="supMsgInput" rows="3" placeholder="আপনার সমস্যাটি বিস্তারিত লিখুন..." class="w-full px-3.5 py-2.5 rounded-2xl bg-black/50 border border-white/10 text-sm focus:outline-none focus:border-cyan-400"></textarea>
+      <label class="block w-full p-3 rounded-2xl bg-white/5 border border-dashed border-white/20 text-center text-xs text-gray-300 cursor-pointer">
+        <span id="supFileLabel">📷 স্ক্রিনশট / ছবি যুক্ত করুন (ঐচ্ছিক)</span>
+        <input id="supPhotoInput" type="file" accept="image/*" onchange="previewSupportPhoto()" class="hidden" />
+      </label>
+      <button id="supSendBtn" onclick="submitSupport()" class="w-full py-3 rounded-2xl bg-gradient-to-r from-cyan-400 to-blue-500 text-black font-bold text-sm active:scale-[0.98] transition">📤 মেসেজ পাঠান</button>
+    </div>
+  </div>
+
+  <!-- MYSTERY BOX PICK-1-OF-3 MODAL -->
+  <div id="mysteryModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-4 text-center border border-amber-400/30">
+      <div class="flex justify-between items-center">
+        <h3 class="font-bold text-base text-amber-300">🎁 লাকি মিস্ট্রি বক্স!</h3>
+        <button onclick="goBackOneStep()" class="text-gray-400 text-xl leading-none">&times;</button>
+      </div>
+      <p id="mysteryModalSub" class="text-xs text-gray-300 leading-relaxed">নিচের ৩টি বক্সের যেকোনো ১টি বেছে নিন এবং জিতে নিন <b class="text-amber-300">৫ থেকে ২৫ কয়েন</b>!</p>
+      <div id="mysteryBoxesGrid" class="grid grid-cols-3 gap-2.5 pt-1">
+        <button onclick="pickMysteryBox(0)" id="mysBox0" class="p-3.5 rounded-2xl bg-gradient-to-b from-amber-500/20 to-pink-500/15 border border-amber-400/40 flex flex-col items-center justify-center gap-1.5 active:scale-95 transition">
+          <span class="text-3xl animate-bounce">🎁</span>
+          <span class="text-[11px] font-bold text-amber-200">বক্স ১</span>
+        </button>
+        <button onclick="pickMysteryBox(1)" id="mysBox1" class="p-3.5 rounded-2xl bg-gradient-to-b from-purple-500/20 to-cyan-500/15 border border-purple-400/40 flex flex-col items-center justify-center gap-1.5 active:scale-95 transition">
+          <span class="text-3xl animate-bounce" style="animation-delay:0.15s">🎁</span>
+          <span class="text-[11px] font-bold text-purple-200">বক্স ২</span>
+        </button>
+        <button onclick="pickMysteryBox(2)" id="mysBox2" class="p-3.5 rounded-2xl bg-gradient-to-b from-pink-500/20 to-amber-500/15 border border-pink-400/40 flex flex-col items-center justify-center gap-1.5 active:scale-95 transition">
+          <span class="text-3xl animate-bounce" style="animation-delay:0.3s">🎁</span>
+          <span class="text-[11px] font-bold text-pink-200">বক্স ৩</span>
+        </button>
+      </div>
+      <div id="mysteryResultBanner" class="hidden p-3 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 text-xs font-bold text-emerald-200"></div>
+      <button id="mysteryDoneBtn" onclick="goBackOneStep()" class="hidden w-full py-3 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 text-black font-bold text-sm active:scale-[0.98] transition">✨ দারুণ! ফিরে যান</button>
+    </div>
+  </div>
+
+  <!-- Sleek Minimalist Bottom Navigation Bar -->
+  <nav class="fixed bottom-0 inset-x-0 z-40 glass border-t border-white/10 px-2 py-1.5 flex justify-around items-center">
+    <button onclick="switchTab('home', true, true)" id="nav-home" class="nav-item nav-active flex flex-col items-center px-3 py-1.5 text-[11px] font-bold">
+      <span class="text-lg leading-none mb-0.5">🏠</span><span>Home</span>
+    </button>
+    <button onclick="switchTab('history', true, true)" id="nav-history" class="nav-item text-gray-400 flex flex-col items-center px-3 py-1.5 text-[11px] font-bold">
+      <span class="text-lg leading-none mb-0.5">🕒</span><span>History</span>
+    </button>
+    <button onclick="switchTab('search', true, true)" id="nav-search" class="nav-item text-gray-400 flex flex-col items-center px-3 py-1.5 text-[11px] font-bold">
+      <span class="text-lg leading-none mb-0.5">🔍</span><span>Search</span>
+    </button>
+    <button onclick="switchTab('saved', true, true)" id="nav-saved" class="nav-item text-gray-400 flex flex-col items-center px-3 py-1.5 text-[11px] font-bold">
+      <span class="text-lg leading-none mb-0.5">❤️</span><span>Saved</span>
+    </button>
+    <button onclick="switchTab('profile', true, true)" id="nav-profile" class="nav-item text-gray-400 flex flex-col items-center px-3 py-1.5 text-[11px] font-bold">
+      <span class="text-lg leading-none mb-0.5">👤</span><span>Profile</span>
+    </button>
+  </nav>
+
+<script>
+const tg = window.Telegram.WebApp;
+tg.expand();
+const initData = tg.initData;
+let USER = {}, CONFIG = {}, CUR_VID = null, CUR_PART = null, page = 1, hasMore = true, isLoadingFeed = false, renderedFeedCount = 0, searchTimer = null;
+let ALL_TRENDING = [], ALL_VIDEOS_MAP = {}, AD_UNLOCK_MODE = "single";
+let adStartTime = 0, adRequiredSec = 15, adActive = false, shareActive = false, adTimerInterval = null, trendScrollInt = null, heroScrollInt = null;
+let lastTab = "home", supPhotoBase64 = "", chatPollInt = null, toastTimer = null, freeHourInt = null, liveActItems = [], liveActIdx = 0;
+let AD_SLOT_SEQ = 0, LAST_CHAT_MSGS = [], CHAT_REPLY = { name: "", text: "" };
+let mysteryBusy = false, mysteryInt = null;
+let CUR_CAT = "all", age18Confirmed = false, pending18Cat = "";
+
+function esc(str) {
+  return String(str || "").replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+}
+
+function showToast(msg, type="info") {
+  const box = document.getElementById("toastBox");
+  const inner = document.getElementById("toastInner");
+  const icon = document.getElementById("toastIcon");
+  document.getElementById("toastMsg").innerText = msg;
+
+  inner.className = "glass px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2.5 max-w-sm border ";
+  if (type === "success") { inner.className += "border-emerald-400/40"; icon.innerText = "✅"; }
+  else if (type === "error") { inner.className += "border-rose-400/40"; icon.innerText = "⚠️"; }
+  else { inner.className += "border-cyan-400/40"; icon.innerText = "✨"; }
+
+  box.classList.remove("opacity-0", "-translate-y-4");
+  box.classList.add("opacity-100", "translate-y-0");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    box.classList.add("opacity-0", "-translate-y-4");
+    box.classList.remove("opacity-100", "translate-y-0");
+  }, 3200);
+}
+
+// Auto-Resize Borderless Ad Renderer
+window.addEventListener("message", (ev) => {
+  if (!ev.data || !ev.data.vvAdId) return;
+  const ifr = document.getElementById(ev.data.vvAdId);
+  if (!ifr) return;
+  const h = Math.max(0, Math.ceil(Number(ev.data.height || 0)));
+  if (h > 5) {
+    ifr.style.height = h + "px";
+    ifr.style.opacity = "1";
+  }
+});
+
+function buildCleanAdHTML(adCode) {
+  if (!adCode || !adCode.trim()) return "";
+  const slotId = "vvad_" + (++AD_SLOT_SEQ);
+  const doc = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;background:transparent;width:100%;height:auto;}#ad-root{width:100%;display:block;text-align:center;}#ad-root>*{margin-left:auto !important;margin-right:auto !important;}img,iframe,ins,div{max-width:100% !important;box-sizing:border-box;}</style></head><body><div id="ad-root">${adCode}</div><script>(function(){var id="${slotId}";var lastH=-1;function sendH(){var r=document.getElementById("ad-root");var h=Math.ceil(r?Math.max(r.scrollHeight,r.offsetHeight,r.getBoundingClientRect().height):0);if(h>5&&h!==lastH){lastH=h;try{window.parent.postMessage({vvAdId:id,height:h},"*");}catch(e){}}}window.addEventListener("load",sendH);if(window.ResizeObserver&&document.getElementById("ad-root")){new ResizeObserver(sendH).observe(document.getElementById("ad-root"));}setInterval(sendH,400);setTimeout(sendH,150);setTimeout(sendH,800);})();<\/script></body></html>`;
+  return `<div class="w-full my-1"><iframe id="${slotId}" class="w-full border-0 block bg-transparent" style="height:2px;opacity:0;transition:opacity 0.2s;" scrolling="no" sandbox="allow-scripts allow-popups allow-forms allow-same-origin allow-top-navigation-by-user-activation" srcdoc="${doc.replace(/"/g, '&quot;')}"></iframe></div>`;
+}
+
+// 1-Step Mobile & Telegram Back Button Navigation
+history.replaceState({ view: "home" }, "");
+tg.BackButton.onClick(() => goBackOneStep());
+
+function anyOverlayOpen() {
+  return !document.getElementById("unlockModal").classList.contains("hidden") ||
+         !document.getElementById("requestModal").classList.contains("hidden") ||
+         !document.getElementById("supportModal").classList.contains("hidden") ||
+         !document.getElementById("chatModal").classList.contains("hidden") ||
+         !document.getElementById("mysteryModal").classList.contains("hidden") ||
+         !document.getElementById("age18Modal").classList.contains("hidden");
+}
+
+function closeAllModals() {
+  _closeUnlockUI();
+  document.getElementById("requestModal").classList.add("hidden");
+  document.getElementById("supportModal").classList.add("hidden");
+  document.getElementById("chatModal").classList.add("hidden");
+  document.getElementById("mysteryModal").classList.add("hidden");
+  document.getElementById("age18Modal").classList.add("hidden");
+  clearInterval(chatPollInt);
+  if (lastTab === "home" && document.getElementById("detailView").classList.contains("hidden")) {
+    tg.BackButton.hide();
+  }
+}
+
+function goBackOneStep() {
+  if (anyOverlayOpen() ||
+      !document.getElementById("detailView").classList.contains("hidden") ||
+      !document.getElementById("topView").classList.contains("hidden") ||
+      !document.getElementById("historyView").classList.contains("hidden") ||
+      !document.getElementById("savedView").classList.contains("hidden") ||
+      !document.getElementById("profileView").classList.contains("hidden")) {
+    if (history.state && history.state.view !== "home") {
+      history.back();
+    } else {
+      closeAllModals();
+      _renderTabUI("home");
+    }
+  }
+}
+
+window.addEventListener("popstate", (e) => {
+  if (anyOverlayOpen()) {
+    closeAllModals();
+    return;
+  }
+  const view = e.state?.view || "home";
+  if (view === "detail" && CUR_VID) {
+    _renderDetailUI();
+  } else {
+    _renderTabUI(view === "detail" ? "home" : view, false);
+  }
+});
+
+function getSaved() { try { return JSON.parse(localStorage.getItem("vv_saved") || "[]"); } catch { return []; } }
+function setSaved(arr) { localStorage.setItem("vv_saved", JSON.stringify(arr)); }
+function isSaved(id) { return getSaved().some(x => x.id === id); }
+
+function getHistory() { try { return JSON.parse(localStorage.getItem("vv_history") || "[]"); } catch { return []; } }
+function setHistory(arr) { localStorage.setItem("vv_history", JSON.stringify(arr.slice(0, 30))); }
+
+function recordHistory(vidObj, extra={}) {
+  if (!vidObj || !vidObj.id) return;
+  let list = getHistory();
+  const prev = list.find(x => x.id === vidObj.id) || {};
+  const cachedMeta = ALL_VIDEOS_MAP[vidObj.id] || {};
+  const item = {
+    id: vidObj.id,
+    serial_num: vidObj.serial_num || prev.serial_num || 0,
+    title: vidObj.title || prev.title || "",
+    thumbnail: vidObj.thumbnail || cachedMeta.thumbnail || prev.thumbnail || "",
+    content_type: vidObj.content_type || cachedMeta.content_type || prev.content_type || "video",
+    category_name: vidObj.category_name || cachedMeta.category_name || prev.category_name || "",
+    qualities: vidObj.qualities || cachedMeta.qualities || prev.qualities || [],
+    parts_count: vidObj.parts_count || prev.parts_count || 1,
+    views: vidObj.views ?? cachedMeta.views ?? prev.views ?? 0,
+    created_at: cachedMeta.created_at || prev.created_at || "Recent",
+    unlocked: Boolean(extra.unlocked || prev.unlocked),
+    last_part: extra.last_part ? Number(extra.last_part) : (prev.last_part || 0),
+    ts: Date.now()
+  };
+  list = [item, ...list.filter(x => x.id !== vidObj.id)];
+  setHistory(list);
+  if (!document.getElementById("historyView").classList.contains("hidden")) renderHistory();
+}
+
+function clearHistory() {
+  if (!confirm("সব দেখার হিস্ট্রি মুছে ফেলবেন?")) return;
+  setHistory([]);
+  renderHistory();
+  showToast("দেখার হিস্ট্রি ক্লিয়ার করা হয়েছে!", "info");
+}
+
+function toggleSave(id, e) {
+  if (e) e.stopPropagation();
+  tg.HapticFeedback.impactOccurred("medium");
+  let list = getSaved();
+  if (isSaved(id)) {
+    list = list.filter(x => x.id !== id);
+    showToast("সেভ লিস্ট থেকে সরানো হয়েছে", "info");
+  } else {
+    const v = ALL_VIDEOS_MAP[id] || (CUR_VID && CUR_VID.id === id ? {
+      id: CUR_VID.id, serial_num: CUR_VID.serial_num, title: CUR_VID.title,
+      thumbnail: CUR_VID.thumbnail, content_type: CUR_VID.content_type,
+      category_name: CUR_VID.category_name,
+      qualities: (CUR_VID.parts || []).map(p => p.quality).filter(Boolean),
+      views: CUR_VID.views, parts_count: CUR_VID.parts.length, created_at: "Saved"
+    } : null);
+    if (v) list.unshift(v);
+    showToast("সেভ লিস্টে যুক্ত হয়েছে!", "success");
+  }
+  setSaved(list);
+  renderCurrentSaveStates();
+  if (!document.getElementById("savedView").classList.contains("hidden")) renderSaved();
+}
+
+function toggleSaveCurrent() { if (CUR_VID) toggleSave(CUR_VID.id); }
+
+function renderCurrentSaveStates() {
+  document.querySelectorAll("[data-save-id]").forEach(btn => {
+    const id = btn.getAttribute("data-save-id");
+    btn.innerText = isSaved(id) ? "❤️" : "🤍";
+  });
+  if (CUR_VID) {
+    document.getElementById("detSaveBtn").innerText = isSaved(CUR_VID.id) ? "❤️ Saved" : "🤍 Save";
+  }
+  document.getElementById("profSavedCount").innerText = getSaved().length;
+}
+
+async function reloadVideoThumb(id, e) {
+  if (e) e.stopPropagation();
+  const btn = e ? e.currentTarget : null;
+  const origTxt = btn ? btn.innerText : "";
+  if (btn) { btn.disabled = true; btn.innerText = "⏳"; }
+  try {
+    const res = await api(`/api/video/${id}/reload-thumb`, "POST");
+    const newUrl = res.thumbnail;
+    if (ALL_VIDEOS_MAP[id]) ALL_VIDEOS_MAP[id].thumbnail = newUrl;
+    if (CUR_VID && CUR_VID.id === id) {
+      CUR_VID.thumbnail = newUrl;
+      document.getElementById("detThumb").src = newUrl;
+    }
+    const hist = getHistory();
+    let histChanged = false;
+    hist.forEach(h => { if (h.id === id) { h.thumbnail = newUrl; histChanged = true; } });
+    if (histChanged) setHistory(hist);
+    document.querySelectorAll(`[data-thumb-id="${id}"]`).forEach(img => { img.src = newUrl; });
+    tg.HapticFeedback.notificationOccurred("success");
+    showToast("থাম্বনেইল সফলভাবে রিলোড হয়েছে!", "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+  if (btn) { btn.disabled = false; btn.innerText = origTxt; }
+}
+
+function reloadCurrentThumb(e) {
+  if (CUR_VID) reloadVideoThumb(CUR_VID.id, e);
+}
+
+async function api(url, method="GET", body=null) {
+  const opts = { method, headers: { "Content-Type": "application/json", "x-init-data": initData } };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(url, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || "Error");
+  return data;
+}
+
+function renderCategories() {
+  const bar = document.getElementById("categoryBar");
+  const cats = CONFIG.categories || [];
+  const isAll = CUR_CAT === "all";
+  let html = `
+    <button onclick="selectCategory('all')" class="px-3 py-1 rounded-full text-[11px] font-extrabold tracking-wide transition active:scale-95 ${isAll
+      ? 'bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-500 text-white shadow-lg shadow-cyan-500/30 border border-white/25'
+      : 'bg-white/10 text-gray-200 border border-white/15'}">All</button>`;
+
+  for (const c of cats) {
+    const active = CUR_CAT === c.id;
+    let cls = "";
+    if (c.is_18) {
+      cls = active
+        ? "bg-gradient-to-r from-rose-500 to-pink-600 text-white shadow-lg shadow-rose-500/35 border border-rose-300/40"
+        : "bg-rose-500/15 text-rose-200 border border-rose-400/40";
+    } else {
+      cls = active
+        ? "bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-500 text-white shadow-lg shadow-cyan-500/30 border border-white/25"
+        : "bg-white/10 text-gray-200 border border-white/15";
+    }
+    html += `<button onclick="selectCategory('${esc(c.id)}')" class="px-3 py-1 rounded-full text-[11px] font-extrabold tracking-wide transition active:scale-95 ${cls}">${esc(c.name)}</button>`;
+  }
+  bar.innerHTML = html;
+}
+
+function selectCategory(catId) {
+  tg.HapticFeedback.selectionChanged();
+  const cats = CONFIG.categories || [];
+  const catObj = cats.find(c => c.id === catId);
+  if (catObj && catObj.is_18 && !age18Confirmed) {
+    pending18Cat = catId;
+    history.pushState({ view: "modal" }, "");
+    tg.BackButton.show();
+    document.getElementById("age18Modal").classList.remove("hidden");
+    return;
+  }
+  CUR_CAT = catId;
+  renderCategories();
+  _renderTabUI("home", false);
+  loadVideos(true);
+}
+
+function confirmAge18() {
+  age18Confirmed = true;
+  const target = pending18Cat || "18plus";
+  pending18Cat = "";
+  goBackOneStep();
+  CUR_CAT = target;
+  renderCategories();
+  _renderTabUI("home", false);
+  loadVideos(true);
+}
+
+function cancelAge18() {
+  pending18Cat = "";
+  goBackOneStep();
+}
+
+async function init() {
+  try {
+    const res = await api("/api/auth", "POST", { initData });
+    USER = res.user; CONFIG = res.config;
+
+    if (CONFIG.maintenance_mode) {
+      document.getElementById("maintenanceMsg").innerText = CONFIG.maintenance_msg || "সার্ভার আপডেট চলছে!";
+      document.getElementById("maintenanceScreen").classList.remove("hidden");
+      return;
+    }
+
+    document.getElementById("appTitle").innerText = CONFIG.app_name;
+    if (CONFIG.chat_enabled || USER.is_admin) {
+      document.getElementById("headerChatBtn").classList.remove("hidden");
+    }
+    if (CONFIG.welcome_notice) {
+      document.getElementById("noticeText").innerText = CONFIG.welcome_notice;
+      document.getElementById("noticeBanner").classList.remove("hidden");
+    }
+
+    const bPlace = CONFIG.banner_placement || "top_detail";
+    if (CONFIG.banner_ad_code && (bPlace === "top" || bPlace === "top_detail")) {
+      const wrap = document.getElementById("nativeAdWrap");
+      wrap.innerHTML = buildCleanAdHTML(CONFIG.banner_ad_code);
+      wrap.classList.remove("hidden");
+    }
+
+    renderCategories();
+    setupFreeHourTimer();
+    updateUserUI();
+    renderTasks();
+
+    if (CONFIG.monetag_zone_id) {
+      const s = document.createElement("script");
+      s.src = "https://libtl.com/sdk.js";
+      s.setAttribute("data-zone", CONFIG.monetag_zone_id);
+      s.setAttribute("data-sdk", `show_${CONFIG.monetag_zone_id}`);
+      document.head.appendChild(s);
+    }
+
+    await loadVideos(true);
+    setupInfiniteScroll();
+    startLiveActivityLoop();
+
+    const urlVid = new URLSearchParams(window.location.search).get("vid");
+    const startParam = tg.initDataUnsafe?.start_param || "";
+    let targetVid = urlVid || "";
+    if (!targetVid && startParam.startsWith("vid_")) {
+      targetVid = startParam.split("_ref_")[0].replace("vid_", "");
+    }
+    if (targetVid) openVideo(targetVid);
+  } catch (e) { console.error(e); }
+}
+
+function setupFreeHourTimer() {
+  const fh = CONFIG.free_hour;
+  const banner = document.getElementById("freeHourBanner");
+  if (!fh || !fh.enabled) { banner.classList.add("hidden"); return; }
+  banner.classList.remove("hidden");
+  let active = fh.active;
+  let sec = active ? fh.left_sec : fh.next_sec;
+
+  const tick = () => {
+    if (sec <= 0) { active = !active; sec = active ? 1800 : 84600; }
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    const fmt = (h > 0 ? String(h).padStart(2, "0") + ":" : "") + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+    document.getElementById("freeHourClock").innerText = fmt;
+    if (active) {
+      banner.className = "mx-4 mt-3 px-3.5 py-2.5 rounded-2xl border border-emerald-400/40 bg-gradient-to-r from-emerald-500/20 to-cyan-500/20 flex items-center justify-between gap-2";
+      document.getElementById("freeHourText").innerText = "⚡ FREE HOUR চলছে! সব ভিডিও ১০০% ফ্রি (নো অ্যাড)!";
+    } else {
+      banner.className = "mx-4 mt-3 px-3.5 py-2.5 rounded-2xl border border-amber-400/25 bg-amber-500/10 flex items-center justify-between gap-2";
+      document.getElementById("freeHourText").innerText = "⏰ আজকের ফ্রি আওয়ার শুরু হতে বাকি:";
+    }
+    sec--;
+  };
+  tick();
+  clearInterval(freeHourInt);
+  freeHourInt = setInterval(tick, 1000);
+}
+
+async function startLiveActivityLoop() {
+  const fetchAct = async () => {
+    try {
+      const arr = await api("/api/live-activity");
+      if (arr && arr.length) liveActItems = arr;
+    } catch {}
+  };
+  await fetchAct();
+  setInterval(fetchAct, 45000);
+
+  setInterval(() => {
+    if (!liveActItems.length || document.getElementById("homeView").classList.contains("hidden")) return;
+    const pill = document.getElementById("liveActivityPill");
+    document.getElementById("liveActivityText").innerText = liveActItems[liveActIdx % liveActItems.length];
+    liveActIdx++;
+    pill.classList.remove("opacity-0", "translate-y-3");
+    pill.classList.add("opacity-100", "translate-y-0");
+    setTimeout(() => {
+      pill.classList.add("opacity-0", "translate-y-3");
+      pill.classList.remove("opacity-100", "translate-y-0");
+    }, 3800);
+  }, 11000);
+}
+
+function updateUserUI() {
+  document.getElementById("coinCount").innerText = USER.coins;
+  document.getElementById("profCoins").innerText = USER.coins;
+  document.getElementById("profName").innerText = USER.name || "User";
+  document.getElementById("profSavedCount").innerText = getSaved().length;
+  document.getElementById("myWeeklyRefs").innerText = USER.weekly_refs || 0;
+  document.getElementById("refLinkInput").value = USER.ref_link || "";
+  document.getElementById("buyVipBtn").innerText = `👑 ১ দিনের VIP কিনুন (${CONFIG.vip_coin_price} কয়েন)`;
+
+  const wBonus = CONFIG.welcome_bonus_coins || 0;
+  document.getElementById("refBonusSubtitle").innerText = wBonus > 0
+    ? `🔗 ইনভাইট করলে আপনি ও আপনার বন্ধু (+${wBonus} কয়েন) দুজনেই বোনাস পাবেন:`
+    : `🔗 বন্ধুদের ইনভাইট করে কয়েন আয় করুন:`;
+
+  const target = Math.max(1, CONFIG.invites_for_vip || 3);
+  const tot = USER.total_refs || 0;
+  const cur = tot > 0 && (tot % target === 0) ? target : (tot % target);
+  const pct = Math.min(100, Math.round((cur / target) * 100));
+  document.getElementById("vipProgText").innerText = `${cur} / ${target} ইনভাইট`;
+  document.getElementById("vipProgBar").style.width = `${pct}%`;
+  const leftInv = target - (tot % target);
+  document.getElementById("vipProgHint").innerText = `আর মাত্র ${leftInv} জন বন্ধুকে ইনভাইট করলেই অটোমেটিক ১ দিনের ফ্রি VIP পাবেন!`;
+
+  document.getElementById("mysteryHomeCard").classList.toggle("hidden", !USER.mystery_ready);
+  setupMysteryCountdown();
+
+  const tgPhoto = tg.initDataUnsafe?.user?.photo_url;
+  if (tgPhoto) {
+    const imgEl = document.getElementById("profAvatarImg");
+    imgEl.src = tgPhoto;
+    imgEl.classList.remove("hidden");
+    document.getElementById("profAvatarFallback").classList.add("hidden");
+  }
+
+  if (USER.is_vip) {
+    document.getElementById("vipBadge").classList.remove("hidden");
+    const pv = document.getElementById("profVip");
+    pv.innerText = "👑 Active VIP Member";
+    pv.className = "inline-block mt-0.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-[11px] font-bold text-amber-300";
+  }
+}
+
+function setupMysteryCountdown() {
+  clearInterval(mysteryInt);
+  const pMys = document.getElementById("profMysteryBtn");
+  if (!pMys) return;
+  if (USER.mystery_ready) {
+    pMys.disabled = false;
+    pMys.classList.remove("opacity-60");
+    pMys.innerText = "🎁 Mystery Box";
+    return;
+  }
+  pMys.disabled = true;
+  pMys.classList.add("opacity-60");
+  if (!CONFIG.mystery_box_enabled) {
+    pMys.innerText = "🎁 বন্ধ আছে";
+    return;
+  }
+  let sec = Number(USER.mystery_next_sec || 0);
+  const renderTime = () => {
+    if (sec <= 0) {
+      clearInterval(mysteryInt);
+      USER.mystery_ready = true;
+      USER.mystery_next_sec = 0;
+      updateUserUI();
+      return;
+    }
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    if (d > 0) {
+      pMys.innerText = `⏳ ${d}দিন ${h}ঘণ্টা বাকি`;
+    } else {
+      pMys.innerText = `⏳ ${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`;
+    }
+    USER.mystery_next_sec = sec;
+    sec--;
+  };
+  renderTime();
+  mysteryInt = setInterval(renderTime, 1000);
+}
+
+function openMysteryModal() {
+  if (!USER.mystery_ready) {
+    showToast("⏳ ৩ দিন পরপর ১ বার মিস্ট্রি বক্স খুলতে পারবেন!", "info");
+    return;
+  }
+  mysteryBusy = false;
+  history.pushState({ view: "modal" }, "");
+  tg.BackButton.show();
+  document.getElementById("mysteryModalSub").innerHTML = 'নিচের ৩টি বক্সের যেকোনো ১টি বেছে নিন এবং জিতে নিন <b class="text-amber-300">৫ থেকে ২৫ কয়েন</b>!';
+  document.getElementById("mysteryResultBanner").classList.add("hidden");
+  document.getElementById("mysteryDoneBtn").classList.add("hidden");
+  const styles = [
+    { cls: "from-amber-500/20 to-pink-500/15 border-amber-400/40", txt: "text-amber-200", label: "বক্স ১", delay: "0s" },
+    { cls: "from-purple-500/20 to-cyan-500/15 border-purple-400/40", txt: "text-purple-200", label: "বক্স ২", delay: "0.15s" },
+    { cls: "from-pink-500/20 to-amber-500/15 border-pink-400/40", txt: "text-pink-200", label: "বক্স ৩", delay: "0.3s" }
+  ];
+  for (let i = 0; i < 3; i++) {
+    const b = document.getElementById("mysBox" + i);
+    b.disabled = false;
+    b.className = `p-3.5 rounded-2xl bg-gradient-to-b ${styles[i].cls} border flex flex-col items-center justify-center gap-1.5 active:scale-95 transition`;
+    b.innerHTML = `<span class="text-3xl animate-bounce" style="animation-delay:${styles[i].delay}">🎁</span><span class="text-[11px] font-bold ${styles[i].txt}">${styles[i].label}</span>`;
+  }
+  document.getElementById("mysteryModal").classList.remove("hidden");
+}
+
+async function pickMysteryBox(idx) {
+  if (mysteryBusy) return;
+  mysteryBusy = true;
+  for (let i = 0; i < 3; i++) document.getElementById("mysBox" + i).disabled = true;
+  document.getElementById("mysBox" + idx).innerHTML = `<span class="text-2xl animate-spin">✨</span><span class="text-[11px] font-bold text-amber-300">খুলছে...</span>`;
+
+  try {
+    const res = await api("/api/mystery-box", "POST", { initData });
+    USER.coins = res.coins;
+    USER.mystery_ready = false;
+    USER.mystery_next_sec = res.next_sec || 259200;
+
+    const decoys = res.decoy_rewards || [5, 15];
+    let dIdx = 0;
+    for (let i = 0; i < 3; i++) {
+      const b = document.getElementById("mysBox" + i);
+      if (i === idx) {
+        b.className = "p-3.5 rounded-2xl bg-gradient-to-b from-amber-400/35 to-orange-500/25 border-2 border-amber-400 shadow-lg flex flex-col items-center justify-center gap-1 transition scale-105";
+        b.innerHTML = `<span class="text-2xl">${res.reward === 25 ? '🏆' : '🪙'}</span><span class="text-sm font-extrabold text-amber-300">+${res.reward}</span><span class="text-[10px] text-white font-bold">আপনার!</span>`;
+      } else {
+        const val = decoys[dIdx++] ?? 10;
+        b.className = "p-3.5 rounded-2xl bg-white/5 border border-white/10 opacity-50 flex flex-col items-center justify-center gap-1 transition";
+        b.innerHTML = `<span class="text-xl">🪙</span><span class="text-xs font-bold text-gray-300">+${val}</span><span class="text-[10px] text-gray-400">ছিল</span>`;
+      }
+    }
+
+    const resBan = document.getElementById("mysteryResultBanner");
+    resBan.innerText = res.reward === 25
+      ? `🏆 মেগা জ্যাকপট! আপনি +২৫ কয়েন জিতেছেন! (পরবর্তী বক্স ৩ দিন পর)`
+      : `🎉 অভিনন্দন! আপনি +${res.reward} কয়েন পেয়েছেন! (পরবর্তী বক্স ৩ দিন পর)`;
+    resBan.classList.remove("hidden");
+    document.getElementById("mysteryDoneBtn").classList.remove("hidden");
+
+    updateUserUI();
+    tg.HapticFeedback.notificationOccurred("success");
+    showToast(`🎁 +${res.reward} কয়েন আপনার ব্যালেন্সে যোগ হয়েছে!`, "success");
+  } catch (e) {
+    USER.mystery_ready = false;
+    updateUserUI();
+    goBackOneStep();
+    showToast(e.message, "error");
+  }
+  mysteryBusy = false;
+}
+
+function renderTasks() {
+  const tasks = CONFIG.tasks || [];
+  if (!tasks.length) {
+    document.getElementById("taskSection").classList.add("hidden");
+    return;
+  }
+  document.getElementById("taskSection").classList.remove("hidden");
+  const done = USER.completed_tasks || [];
+  document.getElementById("taskList").innerHTML = tasks.map(t => {
+    const isDone = done.includes(t.id);
+    return `
+    <div class="p-3 rounded-2xl bg-black/30 border border-white/5 flex items-center justify-between gap-2">
+      <div>
+        <div class="text-xs font-bold">${esc(t.title)}</div>
+        <div class="text-[11px] text-amber-400 font-semibold">+${t.reward} কয়েন</div>
+      </div>
+      ${isDone
+        ? `<span class="px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-400 text-xs font-bold">✅ Claimed</span>`
+        : `<button onclick="startTask('${t.id}', '${t.url}')" class="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 text-black text-xs font-bold">Claim</button>`
+      }
+    </div>`;
+  }).join("");
+}
+
+async function startTask(id, url) {
+  if (url) {
+    if (url.includes("t.me/")) tg.openTelegramLink(url);
+    else tg.openLink(url);
+  }
+  setTimeout(async () => {
+    try {
+      const res = await api("/api/task/complete", "POST", { initData, task_id: id });
+      USER.coins = res.coins;
+      USER.completed_tasks = res.completed_tasks;
+      updateUserUI();
+      renderTasks();
+      tg.HapticFeedback.notificationOccurred("success");
+      showToast(`অভিনন্দন! +${res.reward} কয়েন যুক্ত হয়েছে!`, "success");
+    } catch (e) { showToast(e.message, "error"); }
+  }, 2000);
+}
+
+function formatCardRightBadge(v) {
+  if (v.content_type === "movie") {
+    const qList = (v.qualities || []).filter(Boolean);
+    if (qList.length) return `🎬 ${qList.join(" • ")}`;
+    return `🎬 ${v.parts_count} Files`;
+  }
+  if (v.content_type === "series") {
+    return `📺 ${v.parts_count} Episodes`;
+  }
+  return `🎞️ ${v.parts_count} Parts`;
+}
+
+function renderHeroSpotlight(items) {
+  const sec = document.getElementById("heroSection");
+  const slider = document.getElementById("heroSlider");
+  const dots = document.getElementById("heroDots");
+  if (!items || !items.length) { sec.classList.add("hidden"); return; }
+
+  sec.classList.remove("hidden");
+  slider.innerHTML = items.map((v, i) => {
+    ALL_VIDEOS_MAP[v.id] = v;
+    const sBadge = v.serial_num ? `#${String(v.serial_num).padStart(2, "0")} • ` : "";
+    const rightInfo = formatCardRightBadge(v);
+    return `
+    <div onclick="openVideo('${v.id}')" class="min-w-full snap-center cine-card cursor-pointer">
+      <div class="relative">
+        <img data-thumb-id="${v.id}" src="${v.thumbnail || 'https://via.placeholder.com/640x360'}" class="w-full aspect-video object-cover"/>
+        <span class="absolute top-3 left-3 px-3 py-1 rounded-full text-[10px] font-bold bg-gradient-to-r from-amber-400 to-rose-500 text-black shadow-lg">🔥 #${i+1} SPOTLIGHT</span>
+        <span class="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-lg glass text-[11px] font-bold text-cyan-300">${esc(rightInfo)}</span>
+      </div>
+      <div class="p-3.5 flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h3 class="text-sm font-bold text-white line-clamp-1 leading-snug">${sBadge}${esc(v.title)}</h3>
+          <p class="text-[11px] text-gray-400 mt-0.5">${v.category_name ? esc(v.category_name) + ' • ' : ''}👁 ${v.views} Views</p>
+        </div>
+        <span class="shrink-0 px-4 py-2 rounded-full bg-gradient-to-r from-cyan-400 to-blue-500 text-black text-xs font-bold shadow-lg shadow-cyan-500/25">▶ Watch</span>
+      </div>
+    </div>`;
+  }).join("");
+
+  dots.innerHTML = items.map((_, i) => `<span class="w-1.5 h-1.5 rounded-full ${i === 0 ? 'bg-cyan-400 w-4' : 'bg-white/25'} transition-all"></span>`).join("");
+
+  clearInterval(heroScrollInt);
+  let idx = 0, paused = false;
+  slider.addEventListener("touchstart", () => paused = true, { passive: true });
+  slider.addEventListener("touchend", () => setTimeout(() => paused = false, 2500), { passive: true });
+  heroScrollInt = setInterval(() => {
+    if (paused || sec.classList.contains("hidden") || items.length < 2) return;
+    idx = (idx + 1) % items.length;
+    slider.scrollTo({ left: idx * slider.clientWidth, behavior: "smooth" });
+    Array.from(dots.children).forEach((d, di) => {
+      d.className = `h-1.5 rounded-full transition-all ${di === idx ? 'bg-cyan-400 w-4' : 'bg-white/25 w-1.5'}`;
+    });
+  }, 4200);
+}
+
+function buildCineCard(v, badgeText="") {
+  ALL_VIDEOS_MAP[v.id] = v;
+  const savedIcon = isSaved(v.id) ? "❤️" : "🤍";
+  const sTag = v.serial_num ? `#${String(v.serial_num).padStart(2, "0")}` : "";
+  const leftPill = badgeText || (v.category_name ? v.category_name : (v.content_type === "movie" ? "🎬 MOVIE" : (v.content_type === "series" ? "📺 SERIES" : "✨ NEW")));
+  const rightPill = formatCardRightBadge(v);
+  const adminThumbBtn = USER.is_admin
+    ? `<button onclick="reloadVideoThumb('${v.id}', event)" title="Reload Thumbnail" class="absolute top-2.5 right-12 w-8 h-8 rounded-full glass flex items-center justify-center text-sm border border-cyan-400/40">🔄</button>`
+    : "";
+  return `
+    <div onclick="openVideo('${v.id}')" class="cine-card cursor-pointer transition active:scale-[0.98]">
+      <div class="relative">
+        <img loading="lazy" data-thumb-id="${v.id}" src="${v.thumbnail || 'https://via.placeholder.com/640x360'}" class="w-full aspect-video object-cover"/>
+        <div class="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+          ${sTag ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-black/80 border border-cyan-400/50 text-cyan-300 shadow">${sTag}</span>` : ""}
+          <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow">${esc(leftPill)}</span>
+        </div>
+        ${adminThumbBtn}
+        <button data-save-id="${v.id}" onclick="toggleSave('${v.id}', event)" class="absolute top-2.5 right-2.5 w-8 h-8 rounded-full glass flex items-center justify-center text-sm">${savedIcon}</button>
+        <span class="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-lg glass text-[11px] font-bold text-cyan-300 shadow">${esc(rightPill)}</span>
+      </div>
+      <div class="p-3.5 pt-2.5">
+        <div class="text-sm font-bold line-clamp-2 leading-snug text-white">${esc(v.title)}</div>
+        <div class="flex items-center justify-between text-[11px] text-gray-400 mt-1.5">
+          <span>👁 ${v.views} Views • ${v.created_at}</span>
+          <span class="text-cyan-400 font-bold">Watch Now →</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function loadVideos(reset=false) {
+  if (isLoadingFeed) return;
+  if (reset) { page = 1; hasMore = true; renderedFeedCount = 0; }
+  if (!hasMore) return;
+
+  isLoadingFeed = true;
+  if (!reset) document.getElementById("scrollSpinner").classList.remove("hidden");
+
+  try {
+    const q = document.getElementById("searchInput").value.trim();
+    const cats = CONFIG.categories || [];
+    const curCatObj = cats.find(c => c.id === CUR_CAT);
+    const is18Selected = Boolean(curCatObj && curCatObj.is_18);
+    const allow18 = (is18Selected && age18Confirmed) ? 1 : 0;
+
+    const data = await api(`/api/videos?q=${encodeURIComponent(q)}&page=${page}&cat=${encodeURIComponent(CUR_CAT)}&allow_18=${allow18}`);
+
+    const showDefaultDecor = (page === 1 && !q && CUR_CAT === "all");
+    if (showDefaultDecor) {
+      const heroItems = (data.trending && data.trending.length) ? data.trending.slice(0, 4) : data.latest.slice(0, 3);
+      renderHeroSpotlight(heroItems);
+    } else if (page === 1) {
+      document.getElementById("heroSection").classList.add("hidden");
+    }
+
+    if (showDefaultDecor && data.trending.length > 0) {
+      ALL_TRENDING = data.trending;
+      document.getElementById("trendingSection").classList.remove("hidden");
+      document.getElementById("trendingList").innerHTML = data.trending.map(v => {
+        ALL_VIDEOS_MAP[v.id] = v;
+        const sTag = v.serial_num ? `#${String(v.serial_num).padStart(2, "0")} • ` : "";
+        return `
+        <div onclick="openVideo('${v.id}')" class="min-w-[210px] snap-start cine-card cursor-pointer">
+          <div class="relative">
+            <img loading="lazy" data-thumb-id="${v.id}" src="${v.thumbnail || 'https://via.placeholder.com/320x180'}" class="w-full aspect-video object-cover"/>
+            <span class="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-black shadow">🔥 TOP</span>
+            <span class="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/80 text-[10px] font-bold text-amber-300">${esc(formatCardRightBadge(v))}</span>
+          </div>
+          <div class="p-2.5">
+            <div class="text-xs font-bold line-clamp-1">${sTag}${esc(v.title)}</div>
+            <div class="text-[10px] text-amber-400 mt-0.5">👁 ${v.views} Views</div>
+          </div>
+        </div>`;
+      }).join("");
+      startAutoScroll();
+    } else if (!showDefaultDecor || page === 1) {
+      document.getElementById("trendingSection").classList.add("hidden");
+    }
+
+    const heading = document.getElementById("feedHeading");
+    if (q && data.ai_matched) {
+      heading.innerText = `🤖 AI স্মার্ট রেজাল্ট: "${q}"`;
+    } else if (q) {
+      heading.innerText = `🔍 সার্চ রেজাল্ট: "${q}"`;
+    } else if (curCatObj) {
+      heading.innerText = `${curCatObj.is_18 ? '🔞 ' : '📂 '}${curCatObj.name}`;
+    } else {
+      heading.innerText = "🎬 সর্বশেষ মুভি ও ভিডিও";
+    }
+
+    const grid = document.getElementById("latestGrid");
+    if (reset) grid.innerHTML = "";
+    const nPlace = CONFIG.native_placement || "feed";
+    const everyN = Math.max(1, Number(CONFIG.ad_every_n_videos || 5));
+    const showNativeInFeed = Boolean(CONFIG.native_ad_code) && (nPlace === "feed" || nPlace === "both");
+
+    let htmlChunk = "";
+    if (reset && data.latest.length === 0) {
+      htmlChunk = `
+        <div class="glass rounded-2xl p-6 text-center space-y-3">
+          <div class="text-2xl">🎬</div>
+          <p class="text-xs text-gray-300">এই মুহূর্তে কোনো মুভি বা ভিডিও পাওয়া যায়নি!</p>
+          <button onclick="openRequestModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 text-white text-xs font-bold">📩 মুভিটি রিকোয়েস্ট করুন</button>
+        </div>`;
+    } else {
+      for (const v of data.latest) {
+        htmlChunk += buildCineCard(v);
+        renderedFeedCount++;
+        if (showNativeInFeed && (renderedFeedCount % everyN === 0)) {
+          htmlChunk += buildCleanAdHTML(CONFIG.native_ad_code);
+        }
+      }
+    }
+    grid.insertAdjacentHTML("beforeend", htmlChunk);
+    hasMore = data.latest.length >= 16;
+  } catch (e) { console.error(e); }
+
+  isLoadingFeed = false;
+  document.getElementById("scrollSpinner").classList.add("hidden");
+}
+
+function setupInfiniteScroll() {
+  const sentinel = document.getElementById("scrollSentinel");
+  const obs = new IntersectionObserver((entries) => {
+    if (entries[0].isIntersecting && hasMore && !isLoadingFeed && !document.getElementById("homeView").classList.contains("hidden")) {
+      page++;
+      loadVideos(false);
+    }
+  }, { rootMargin: "220px" });
+  obs.observe(sentinel);
+}
+
+function startAutoScroll() {
+  clearInterval(trendScrollInt);
+  const el = document.getElementById("trendingList");
+  let paused = false;
+  el.addEventListener("touchstart", () => paused = true, { passive: true });
+  el.addEventListener("touchend", () => setTimeout(() => paused = false, 2000), { passive: true });
+  trendScrollInt = setInterval(() => {
+    if (paused || el.classList.contains("hidden")) return;
+    if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 10) {
+      el.scrollTo({ left: 0, behavior: "smooth" });
+    } else {
+      el.scrollBy({ left: 222, behavior: "smooth" });
+    }
+  }, 3500);
+}
+
+function debounceSearch() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    _renderTabUI("home", false);
+    loadVideos(true);
+  }, 450);
+}
+
+function switchTab(tab, focusSearch=true, fromNav=false) {
+  if (fromNav && tab === "home" && lastTab === "home" && document.getElementById("detailView").classList.contains("hidden")) {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    tg.HapticFeedback.impactOccurred("light");
+    return;
+  }
+  if (lastTab !== tab || !document.getElementById("detailView").classList.contains("hidden")) {
+    if (tab !== "home") history.pushState({ view: tab }, "");
+  }
+  _renderTabUI(tab, focusSearch);
+  if (fromNav && tab === "home") {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+}
+
+function _renderTabUI(tab, focusSearch=true) {
+  lastTab = tab;
+  tg.HapticFeedback.selectionChanged();
+  closeAllModals();
+  ["homeView", "topView", "historyView", "savedView", "profileView", "detailView"].forEach(id => document.getElementById(id).classList.add("hidden"));
+  ["home", "history", "search", "saved", "profile"].forEach(n => {
+    const el = document.getElementById("nav-" + n);
+    if (el) {
+      el.classList.remove("nav-active");
+      el.classList.add("text-gray-400");
+    }
+  });
+  const activeNav = document.getElementById("nav-" + tab);
+  if (activeNav) { activeNav.classList.add("nav-active"); activeNav.classList.remove("text-gray-400"); }
+
+  const hideSearch = (tab === "profile" || tab === "saved" || tab === "top" || tab === "history");
+  document.getElementById("searchWrap").classList.toggle("hidden", hideSearch);
+  document.getElementById("categoryWrap").classList.toggle("hidden", hideSearch);
+
+  if (tab === "home") {
+    tg.BackButton.hide();
+    document.getElementById("homeView").classList.remove("hidden");
+  } else {
+    tg.BackButton.show();
+    if (tab === "search") {
+      document.getElementById("homeView").classList.remove("hidden");
+      if (focusSearch) document.getElementById("searchInput").focus();
+    } else if (tab === "top") {
+      document.getElementById("topView").classList.remove("hidden");
+      switchTopSub("videos");
+    } else if (tab === "history") {
+      document.getElementById("historyView").classList.remove("hidden");
+      renderHistory();
+    } else if (tab === "saved") {
+      document.getElementById("savedView").classList.remove("hidden");
+      renderSaved();
+    } else if (tab === "profile") {
+      document.getElementById("profileView").classList.remove("hidden");
+    }
+  }
+}
+
+async function switchTopSub(sub) {
+  document.getElementById("subTopVid").className = sub === "videos" ? "py-2 rounded-xl text-xs font-bold bg-amber-400 text-black" : "py-2 rounded-xl text-xs font-bold text-gray-300";
+  document.getElementById("subTopContest").className = sub === "contest" ? "py-2 rounded-xl text-xs font-bold bg-amber-400 text-black" : "py-2 rounded-xl text-xs font-bold text-gray-300";
+  document.getElementById("topVideosBox").classList.toggle("hidden", sub !== "videos");
+  document.getElementById("contestBox").classList.toggle("hidden", sub !== "contest");
+
+  if (sub === "videos") {
+    document.getElementById("topVideosBox").innerHTML = ALL_TRENDING.length
+      ? ALL_TRENDING.map(v => buildCineCard(v, "🔥 TRENDING")).join("")
+      : `<p class="text-xs text-gray-400 text-center py-10">গত ২৪ ঘণ্টায় কোনো ট্রেন্ডিং ভিডিও নেই।</p>`;
+  } else {
+    document.getElementById("contestPrizeText").innerText = CONFIG.contest_prize || "🏆 সেরা রেফারারদের জন্য আকর্ষণীয় পুরস্কার!";
+    document.getElementById("contestEndText").innerText = CONFIG.contest_end_date ? `⏳ শেষ তারিখ: ${CONFIG.contest_end_date}` : "";
+    const list = await api("/api/leaderboard");
+    document.getElementById("leaderboardList").innerHTML = list.length
+      ? list.map((u, idx) => `
+        <div class="glass rounded-2xl p-3.5 flex items-center justify-between">
+          <div class="flex items-center gap-3">
+            <span class="w-7 h-7 rounded-full ${idx < 3 ? 'bg-amber-400 text-black' : 'bg-white/10 text-gray-300'} flex items-center justify-center text-xs font-bold">${idx + 1}</span>
+            <span class="text-sm font-bold">${esc(u.name)}</span>
+          </div>
+          <span class="text-xs font-bold text-cyan-400">${u.refs} Referrals</span>
+        </div>`).join("")
+      : `<p class="text-xs text-gray-400 text-center py-8">এখনো কেউ রেফার করেনি। প্রথম হওয়ার সুযোগ নিন!</p>`;
+  }
+}
+
+function renderHistory() {
+  const list = getHistory();
+  document.getElementById("clearHistoryBtn").classList.toggle("hidden", list.length === 0);
+  document.getElementById("historyGrid").innerHTML = list.length
+    ? list.map(v => {
+        let badge = "🕒 WATCHED";
+        if (v.last_part > 0 && v.unlocked) {
+          badge = v.content_type === "series" ? `🔓 Ep ${String(v.last_part).padStart(2, "0")}` : `🔓 UNLOCKED`;
+        } else if (v.unlocked) {
+          badge = "🔓 UNLOCKED";
+        }
+        return buildCineCard(v, badge);
+      }).join("")
+    : `<p class="text-xs text-gray-400 text-center py-10">আপনি এখনো কোনো ভিডিও দেখেননি।</p>`;
+}
+
+function renderSaved() {
+  const list = getSaved();
+  document.getElementById("savedGrid").innerHTML = list.length
+    ? list.map(v => buildCineCard(v, "❤️ SAVED")).join("")
+    : `<p class="text-xs text-gray-400 text-center py-10">আপনি এখনো কোনো ভিডিও সেভ করেননি।</p>`;
+}
+
+async function openVideo(id) {
+  tg.HapticFeedback.impactOccurred("light");
+  const vid = await api(`/api/video/${id}`);
+  CUR_VID = vid;
+  recordHistory({
+    id: vid.id,
+    serial_num: vid.serial_num || 0,
+    title: vid.title,
+    thumbnail: vid.thumbnail || "",
+    content_type: vid.content_type || "video",
+    category_name: vid.category_name || "",
+    qualities: (vid.parts || []).map(p => p.quality).filter(Boolean),
+    parts_count: (vid.parts || []).length,
+    views: vid.views || 0
+  }, { unlocked: Boolean(vid.all_unlocked || (vid.parts || []).some(p => p.unlocked)) });
+  history.pushState({ view: "detail" }, "");
+  _renderDetailUI();
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+function _renderDetailUI() {
+  ["homeView", "topView", "historyView", "savedView", "profileView", "searchWrap", "categoryWrap"].forEach(x => document.getElementById(x).classList.add("hidden"));
+  document.getElementById("detailView").classList.remove("hidden");
+  tg.BackButton.show();
+
+  document.getElementById("detThumb").src = CUR_VID.thumbnail || "https://via.placeholder.com/640x360";
+  document.getElementById("detReloadThumbBtn").classList.toggle("hidden", !USER.is_admin);
+  const sb = document.getElementById("detSerialBadge");
+  if (CUR_VID.serial_num) {
+    const typeLbl = CUR_VID.content_type === "movie" ? "🎬 মুভি" : (CUR_VID.content_type === "series" ? "📺 সিরিজ" : "🎬 ভিডিও");
+    sb.innerText = `${typeLbl} #${String(CUR_VID.serial_num).padStart(2, "0")}`;
+    sb.classList.remove("hidden");
+  } else {
+    sb.classList.add("hidden");
+  }
+
+  const cb = document.getElementById("detCatBadge");
+  if (CUR_VID.category_name) {
+    cb.innerText = CUR_VID.is_18 ? `🔞 ${CUR_VID.category_name}` : `📂 ${CUR_VID.category_name}`;
+    cb.classList.remove("hidden");
+  } else {
+    cb.classList.add("hidden");
+  }
+
+  document.getElementById("detTitle").innerText = CUR_VID.title;
+  const countLabel = CUR_VID.content_type === "movie"
+    ? `${CUR_VID.parts.length} Qualities`
+    : (CUR_VID.content_type === "series" ? `${CUR_VID.parts.length} Episodes` : `${CUR_VID.parts.length} Parts`);
+  document.getElementById("detMeta").innerText = `👁 ${CUR_VID.views} Views • 🎞️ ${countLabel}`;
+  renderCurrentSaveStates();
+
+  const bPlace = CONFIG.banner_placement || "top_detail";
+  const nPlace = CONFIG.native_placement || "feed";
+  const detAd = document.getElementById("detailAdWrap");
+  let detAdHTML = "";
+  if (CONFIG.banner_ad_code && (bPlace === "detail" || bPlace === "top_detail")) {
+    detAdHTML += buildCleanAdHTML(CONFIG.banner_ad_code);
+  }
+  if (CONFIG.native_ad_code && (nPlace === "detail" || nPlace === "both")) {
+    detAdHTML += buildCleanAdHTML(CONFIG.native_ad_code);
+  }
+  if (detAdHTML) {
+    detAd.innerHTML = detAdHTML;
+    detAd.classList.remove("hidden");
+  } else {
+    detAd.innerHTML = "";
+    detAd.classList.add("hidden");
+  }
+
+  const wrap = document.getElementById("allPartsUnlockWrap");
+  if (CUR_VID.parts.length > 1 && !CUR_VID.all_unlocked && !USER.is_vip) {
+    const reqAds = CONFIG.ads_for_all_parts || 3;
+    const prog = CUR_VID.ad_all_progress || 0;
+    const unitTxt = CUR_VID.content_type === "movie" ? "কোয়ালিটি" : (CUR_VID.content_type === "series" ? "এপিসোড" : "পার্ট");
+    document.getElementById("btnAdUnlockAll").innerText = `📺 ${reqAds}টি অ্যাড দেখে সব ${CUR_VID.parts.length}টি ${unitTxt} আনলক (${prog}/${reqAds})`;
+    document.getElementById("btnUnlockAll").innerText = `🪙 ${CONFIG.unlock_all_coin_price} কয়েনে সব ${unitTxt}`;
+    document.getElementById("btnInviteUnlockAll").innerText = `🚀 ${CONFIG.invites_for_vip || 3} ইনভাইটে সব ফ্রি`;
+    wrap.classList.remove("hidden");
+  } else {
+    wrap.classList.add("hidden");
+  }
+
+  const tabs = document.getElementById("partTabs");
+  tabs.innerHTML = "";
+  const chunkSize = 20;
+  if (!(CUR_VID.content_type === "movie" && CUR_VID.parts.length <= chunkSize)) {
+    const tabPrefix = CUR_VID.content_type === "series" ? "Ep" : (CUR_VID.content_type === "movie" ? "Files" : "Parts");
+    for (let i = 0; i < CUR_VID.parts.length; i += chunkSize) {
+      const start = i + 1, end = Math.min(i + chunkSize, CUR_VID.parts.length);
+      tabs.innerHTML += `<button onclick="renderParts(${i}, ${end})" class="px-3.5 py-1.5 rounded-xl bg-white/10 text-xs font-bold whitespace-nowrap">${tabPrefix} ${start}-${end}</button>`;
+    }
+  }
+  renderParts(0, Math.min(chunkSize, CUR_VID.parts.length));
+}
+
+function renderParts(start, end) {
+  const slice = CUR_VID.parts.slice(start, end);
+  const isFreeNow = CONFIG.free_hour && CONFIG.free_hour.active;
+  const ctype = CUR_VID.content_type || "video";
+
+  document.getElementById("partsList").innerHTML = slice.map(p => {
+    const unlocked = (p.unlocked || USER.is_vip || isFreeNow);
+    let btnHTML = "";
+    if (ctype === "movie") {
+      btnHTML = unlocked
+        ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-extrabold shadow active:scale-95 transition">📥 ${esc(p.title)}</button>`
+        : `<button onclick="clickUnlock(${p.part_num})" class="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white text-xs font-extrabold shadow active:scale-95 transition">🔒 ${esc(p.title)}</button>`;
+    } else if (ctype === "series") {
+      btnHTML = unlocked
+        ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-bold shadow active:scale-95 transition">📥 Get Episode</button>`
+        : `<button onclick="clickUnlock(${p.part_num})" class="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white text-xs font-bold shadow active:scale-95 transition">🔒 Unlock</button>`;
+    } else {
+      btnHTML = unlocked
+        ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-bold shadow active:scale-95 transition">📥 Get Video</button>`
+        : `<button onclick="clickUnlock(${p.part_num})" class="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white text-xs font-bold shadow active:scale-95 transition">🔒 Unlock</button>`;
+    }
+
+    return `
+      <div class="glass rounded-2xl p-3.5 flex items-center justify-between gap-2">
+        <div>
+          <div class="text-sm font-bold">${esc(p.title)}</div>
+          <div class="text-[11px] text-gray-400">${p.size} MB</div>
+        </div>
+        ${btnHTML}
+      </div>`;
+  }).join("");
+}
+
+function shareViralVideo() {
+  if (!CUR_VID) return;
+  const comboUrl = `https://t.me/${CONFIG.bot_username}?start=vid_${CUR_VID.id}_ref_${USER.id}`;
+  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(comboUrl)}&text=${encodeURIComponent("🎬 দেখুন: " + CUR_VID.title)}`;
+  tg.openTelegramLink(shareUrl);
+}
+
+async function unlockAllParts() {
+  if (!confirm(`${CONFIG.unlock_all_coin_price} কয়েন দিয়ে সব ফাইল আনলক করবেন?`)) return;
+  try {
+    const res = await api("/api/unlock/complete", "POST", { initData, video_id: CUR_VID.id, part_num: 0, method: "coin_all" });
+    USER.coins = res.coins;
+    updateUserUI();
+    CUR_VID = await api(`/api/video/${CUR_VID.id}`);
+    recordHistory({
+      id: CUR_VID.id,
+      serial_num: CUR_VID.serial_num || 0,
+      title: CUR_VID.title,
+      thumbnail: CUR_VID.thumbnail || "",
+      content_type: CUR_VID.content_type || "video",
+      category_name: CUR_VID.category_name || "",
+      qualities: (CUR_VID.parts || []).map(p => p.quality).filter(Boolean),
+      parts_count: (CUR_VID.parts || []).length,
+      views: CUR_VID.views || 0
+    }, { unlocked: true });
+    _renderDetailUI();
+    tg.HapticFeedback.notificationOccurred("success");
+    showToast("সবগুলো একসাথে আনলক হয়েছে!", "success");
+  } catch (e) { showToast(e.message, "error"); }
+}
+
+function startAdUnlockAll() {
+  AD_UNLOCK_MODE = "all";
+  CUR_PART = 0;
+  history.pushState({ view: "modal" }, "");
+  const reqAds = CONFIG.ads_for_all_parts || 3;
+  const prog = CUR_VID.ad_all_progress || 0;
+  document.getElementById("unlockPartName").innerText = `${CUR_VID.title} — সব আনলক (${prog}/${reqAds} অ্যাড)`;
+  document.getElementById("antiCheatMsg").classList.add("hidden");
+  document.getElementById("adOptionsBox").classList.remove("hidden");
+  document.getElementById("timerBox").classList.add("hidden");
+  document.getElementById("btnMonetag").classList.toggle("hidden", !CONFIG.monetag_zone_id);
+  const dirBtn = document.getElementById("btnDirect");
+  dirBtn.classList.toggle("hidden", !CONFIG.has_direct_links);
+  dirBtn.innerText = `🔗 ডাইরেক্ট লিংক বিজ্ঞাপন (${CONFIG.ad_timer} সেকেন্ড)`;
+  document.getElementById("btnShareUnlock").classList.add("hidden");
+  document.getElementById("btnCoinUnlock").classList.add("hidden");
+  document.getElementById("unlockModal").classList.remove("hidden");
+}
+
+function clickUnlock(partNum) {
+  AD_UNLOCK_MODE = "single";
+  CUR_PART = partNum;
+  const p = CUR_VID.parts.find(x => x.part_num === partNum);
+  history.pushState({ view: "modal" }, "");
+  document.getElementById("unlockPartName").innerText = `${CUR_VID.title} - ${p ? p.title : ''}`;
+  document.getElementById("antiCheatMsg").classList.add("hidden");
+  document.getElementById("adOptionsBox").classList.remove("hidden");
+  document.getElementById("timerBox").classList.add("hidden");
+  document.getElementById("btnMonetag").classList.toggle("hidden", !CONFIG.monetag_zone_id);
+  const dirBtn = document.getElementById("btnDirect");
+  dirBtn.classList.toggle("hidden", !CONFIG.has_direct_links);
+  dirBtn.innerText = `🔗 বিজ্ঞাপন দেখে আনলক (${CONFIG.ad_timer} সেকেন্ড)`;
+  document.getElementById("btnShareUnlock").classList.toggle("hidden", !CONFIG.share_unlock_enabled);
+  document.getElementById("btnCoinUnlock").classList.remove("hidden");
+  document.getElementById("unlockModal").classList.remove("hidden");
+}
+
+async function handleAdSuccess(adType) {
+  if (AD_UNLOCK_MODE === "all") {
+    try {
+      const res = await api("/api/unlock/complete", "POST", {
+        initData, video_id: CUR_VID.id, part_num: 0, method: "ad_all", ad_type: adType
+      });
+      _closeUnlockUI();
+      CUR_VID = await api(`/api/video/${CUR_VID.id}`);
+      if (res.all_unlocked) {
+        recordHistory({
+          id: CUR_VID.id,
+          serial_num: CUR_VID.serial_num || 0,
+          title: CUR_VID.title,
+          thumbnail: CUR_VID.thumbnail || "",
+          content_type: CUR_VID.content_type || "video",
+          category_name: CUR_VID.category_name || "",
+          qualities: (CUR_VID.parts || []).map(p => p.quality).filter(Boolean),
+          parts_count: (CUR_VID.parts || []).length,
+          views: CUR_VID.views || 0
+        }, { unlocked: true });
+      }
+      _renderDetailUI();
+      tg.HapticFeedback.notificationOccurred("success");
+      if (res.all_unlocked) {
+        showToast("🎉 সবগুলো একসাথে আনলক হয়েছে!", "success");
+      } else {
+        showToast(`✅ ${res.progress}/${res.required} অ্যাড সম্পন্ন! আর ${res.required - res.progress}টি অ্যাড দেখুন।`, "info");
+      }
+    } catch (e) { showToast(e.message, "error"); }
+  } else {
+    await deliverVideo(CUR_PART, adType);
+  }
+}
+
+function startMonetagAd() {
+  const fn = window[`show_${CONFIG.monetag_zone_id}`];
+  if (typeof fn === "function") {
+    fn()
+      .then(() => handleAdSuccess("ad"))
+      .catch(() => {
+        if (CONFIG.has_direct_links) startDirectAd(true);
+        else showToast("বিজ্ঞাপনটি সম্পূর্ণ দেখুন!", "error");
+      });
+  } else {
+    if (CONFIG.has_direct_links) startDirectAd(true);
+    else showToast("Monetag অ্যাড লোড হয়নি (AdBlocker বন্ধ করুন)।", "error");
+  }
+}
+
+async function startDirectAd(isFallback=false) {
+  try {
+    const res = await api("/api/unlock/direct-link", "POST", { initData });
+    adRequiredSec = res.timer;
+    adStartTime = Date.now();
+    adActive = true;
+    if (isFallback) {
+      const msg = document.getElementById("antiCheatMsg");
+      msg.innerText = "⚡ Monetag লোড না হওয়ায় অটোমেটিক ব্যাকআপ বিজ্ঞাপন চালু হয়েছে!";
+      msg.classList.remove("hidden");
+    } else {
+      document.getElementById("antiCheatMsg").classList.add("hidden");
+    }
+    document.getElementById("adOptionsBox").classList.add("hidden");
+    document.getElementById("timerBox").classList.remove("hidden");
+    document.getElementById("timerSec").innerText = adRequiredSec + "s";
+    document.getElementById("timerHint").innerText = "বিজ্ঞাপনের পেজে নির্ধারিত সময় অপেক্ষা করে তারপর এখানে ফিরে আসুন। আগে ফিরে আসলে আনলক হবে না!";
+
+    tg.openLink(res.url);
+
+    clearInterval(adTimerInterval);
+    adTimerInterval = setInterval(() => {
+      if (!adActive) return;
+      const elapsed = Math.floor((Date.now() - adStartTime) / 1000);
+      const left = Math.max(0, adRequiredSec - elapsed);
+      document.getElementById("timerSec").innerText = left + "s";
+      if (left === 0 && !document.hidden) {
+        adActive = false;
+        clearInterval(adTimerInterval);
+        handleAdSuccess("direct");
+      }
+    }, 500);
+  } catch (e) { showToast(e.message, "error"); }
+}
+
+function startShareUnlock() {
+  adStartTime = Date.now();
+  shareActive = true;
+  document.getElementById("antiCheatMsg").classList.add("hidden");
+  document.getElementById("adOptionsBox").classList.add("hidden");
+  document.getElementById("timerBox").classList.remove("hidden");
+  document.getElementById("timerSec").innerText = "5s";
+  document.getElementById("timerHint").innerText = "বন্ধু বা গ্রুপে শেয়ার করার পর এখানে ফিরে আসুন...";
+  shareViralVideo();
+
+  clearInterval(adTimerInterval);
+  let left = 5;
+  adTimerInterval = setInterval(() => {
+    if (!shareActive) return;
+    left = Math.max(0, 5 - Math.floor((Date.now() - adStartTime) / 1000));
+    document.getElementById("timerSec").innerText = left + "s";
+    if (left === 0 && !document.hidden) {
+      shareActive = false;
+      clearInterval(adTimerInterval);
+      deliverVideo(CUR_PART, "share");
+    }
+  }, 500);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && adActive) {
+    const elapsed = Math.floor((Date.now() - adStartTime) / 1000);
+    if (elapsed < adRequiredSec) {
+      adActive = false;
+      clearInterval(adTimerInterval);
+      document.getElementById("timerBox").classList.add("hidden");
+      document.getElementById("adOptionsBox").classList.remove("hidden");
+      const msg = document.getElementById("antiCheatMsg");
+      msg.innerText = `⚠️ আপনি ${elapsed} সেকেন্ডেই ফিরে এসেছেন! বিজ্ঞাপনের পেজে অন্তত ${adRequiredSec} সেকেন্ড অপেক্ষা করুন।`;
+      msg.classList.remove("hidden");
+      tg.HapticFeedback.notificationOccurred("error");
+    } else {
+      adActive = false;
+      clearInterval(adTimerInterval);
+      handleAdSuccess("direct");
+    }
+  }
+  if (!document.hidden && shareActive) {
+    const elapsed = Math.floor((Date.now() - adStartTime) / 1000);
+    if (elapsed >= 4) {
+      shareActive = false;
+      clearInterval(adTimerInterval);
+      deliverVideo(CUR_PART, "share");
+    }
+  }
+});
+
+async function unlockWithCoin() { await deliverVideo(CUR_PART, "coin"); }
+
+async function deliverVideo(partNum, method) {
+  try {
+    const res = await api("/api/unlock/complete", "POST", {
+      initData, video_id: CUR_VID.id, part_num: partNum, method
+    });
+    recordHistory({
+      id: CUR_VID.id,
+      serial_num: CUR_VID.serial_num || 0,
+      title: CUR_VID.title,
+      thumbnail: CUR_VID.thumbnail || "",
+      content_type: CUR_VID.content_type || "video",
+      category_name: CUR_VID.category_name || "",
+      qualities: (CUR_VID.parts || []).map(p => p.quality).filter(Boolean),
+      parts_count: (CUR_VID.parts || []).length,
+      views: CUR_VID.views || 0
+    }, { last_part: partNum, unlocked: true });
+    tg.HapticFeedback.notificationOccurred("success");
+    _closeUnlockUI();
+    tg.openTelegramLink(res.bot_url);
+    tg.close();
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+function _closeUnlockUI() {
+  adActive = false;
+  shareActive = false;
+  clearInterval(adTimerInterval);
+  document.getElementById("unlockModal").classList.add("hidden");
+}
+
+// ---------------- LIVE CHAT FUNCTIONS (WITH AI & REPLY/MENTION) ----------------
+async function openChatModal() {
+  history.pushState({ view: "modal" }, "");
+  tg.BackButton.show();
+  document.getElementById("chatErrMsg").classList.add("hidden");
+  document.getElementById("chatAdminClearBtn").classList.toggle("hidden", !USER.is_admin);
+  clearChatReply();
+
+  const hAv = document.getElementById("chatAiHeaderAvatar");
+  const hFb = document.getElementById("chatAiHeaderFallback");
+  const hSt = document.getElementById("chatAiHeaderStatus");
+  if (CONFIG.ai_chat_enabled) {
+    document.getElementById("chatAiHeaderName").innerText = CONFIG.ai_bot_name || "তানহা";
+    hSt.classList.remove("hidden");
+    if (CONFIG.ai_bot_avatar) {
+      hAv.src = CONFIG.ai_bot_avatar;
+      hAv.classList.remove("hidden");
+      hFb.classList.add("hidden");
+    } else {
+      hAv.classList.add("hidden");
+      hFb.classList.remove("hidden");
+    }
+  } else {
+    hSt.classList.add("hidden");
+    hAv.classList.add("hidden");
+    hFb.classList.remove("hidden");
+  }
+
+  document.getElementById("chatModal").classList.remove("hidden");
+  await fetchChatMessages(true);
+  clearInterval(chatPollInt);
+  chatPollInt = setInterval(() => fetchChatMessages(false), 3500);
+}
+
+function replyChatByIdx(idx) {
+  const m = LAST_CHAT_MSGS[idx];
+  if (!m) return;
+  CHAT_REPLY = { name: m.name || "User", text: (m.text || "").slice(0, 70) };
+  document.getElementById("chatReplyName").innerText = CHAT_REPLY.name;
+  document.getElementById("chatReplyText").innerText = CHAT_REPLY.text;
+  document.getElementById("chatReplyBar").classList.remove("hidden");
+  document.getElementById("chatTextInput").focus();
+}
+
+function clearChatReply() {
+  CHAT_REPLY = { name: "", text: "" };
+  document.getElementById("chatReplyBar").classList.add("hidden");
+}
+
+async function fetchChatMessages(forceScroll=false) {
+  try {
+    const data = await api("/api/chat/messages");
+    LAST_CHAT_MSGS = data.messages || [];
+    const box = document.getElementById("chatMessagesBox");
+    const isNearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 80;
+
+    const closed = !data.enabled && !USER.is_admin;
+    document.getElementById("chatClosedBanner").classList.toggle("hidden", !closed);
+    document.getElementById("chatInputWrap").classList.toggle("hidden", closed);
+
+    if (!LAST_CHAT_MSGS.length) {
+      box.innerHTML = `<p class="text-xs text-gray-400 text-center py-10">এখনো কোনো মেসেজ নেই। প্রথম মেসেজটি আপনিই লিখুন!</p>`;
+      return;
+    }
+
+    box.innerHTML = LAST_CHAT_MSGS.map((m, idx) => {
+      const t = new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const isMe = m.user_id === USER.id;
+      const isAdm = m.role === "admin";
+      const isAi = m.role === "ai";
+      const isVip = m.role === "vip";
+      const badge = isAdm
+        ? `<span class="px-1.5 py-0.5 rounded bg-cyan-400 text-black text-[9px] font-bold">👑 ADMIN</span>`
+        : (isAi
+          ? `<span class="px-1.5 py-0.5 rounded bg-pink-400/90 text-black text-[9px] font-bold">💖</span>`
+          : (isVip ? `<span class="px-1.5 py-0.5 rounded bg-amber-400 text-black text-[9px] font-bold">👑 VIP</span>` : ""));
+      const cardCls = isAdm
+        ? "bg-gradient-to-r from-cyan-500/20 to-purple-500/20 border-cyan-400/40"
+        : (isAi
+          ? "bg-gradient-to-r from-pink-500/15 to-purple-500/15 border-pink-400/35"
+          : (isMe ? "bg-white/10 border-white/15" : "bg-white/5 border-white/10"));
+      const aiAvatarUrl = m.avatar || CONFIG.ai_bot_avatar || "";
+      const avatarHTML = isAi
+        ? (aiAvatarUrl
+          ? `<img src="${esc(aiAvatarUrl)}" class="w-9 h-9 rounded-full object-cover border border-pink-400/60 shrink-0 shadow"/>`
+          : `<div class="w-9 h-9 rounded-full bg-gradient-to-tr from-pink-500 to-purple-500 flex items-center justify-center text-sm shrink-0 shadow">👩</div>`)
+        : "";
+      const replyQuote = m.reply_to_name
+        ? `<div class="text-[10px] text-gray-300 bg-black/30 border-l-2 ${isAi ? 'border-pink-400' : 'border-cyan-400'} px-2 py-1 rounded-r-lg mb-1 truncate">↩️ <b>${esc(m.reply_to_name)}:</b> ${esc(m.reply_to_text)}</div>`
+        : "";
+      const admTools = USER.is_admin
+        ? `<div class="flex items-center gap-1">
+             <button onclick="adminDelChatMsg('${m.id}')" class="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">🗑️</button>
+             ${!isAdm && !isAi && m.user_id > 0 ? `<button onclick="adminMuteChatUser(${m.user_id})" class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">🚫</button>` : ""}
+           </div>`
+        : "";
+      return `
+        <div class="rounded-2xl p-3 border ${cardCls} flex items-start gap-2.5">
+          ${avatarHTML}
+          <div class="flex-1 min-w-0 space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 text-xs font-bold ${isAdm ? 'text-cyan-300' : (isAi ? 'text-pink-300' : 'text-white')} truncate">
+                <span class="truncate">${esc(m.name)}</span>${badge}
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="text-[10px] text-gray-400">${t}</span>
+                <button onclick="replyChatByIdx(${idx})" class="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-cyan-300 font-semibold">↩️</button>
+                ${admTools}
+              </div>
+            </div>
+            ${replyQuote}
+            <p class="text-xs text-gray-100 leading-relaxed break-words">${esc(m.text)}</p>
+          </div>
+        </div>`;
+    }).join("");
+
+    if (forceScroll || isNearBottom) {
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch (e) { console.error(e); }
+}
+
+async function sendChatMessage() {
+  const inp = document.getElementById("chatTextInput");
+  const btn = document.getElementById("chatSendBtn");
+  const errEl = document.getElementById("chatErrMsg");
+  const text = inp.value.trim();
+  if (!text) return;
+  errEl.classList.add("hidden");
+  btn.disabled = true;
+  try {
+    await api("/api/chat/send", "POST", {
+      initData,
+      text,
+      reply_to_name: CHAT_REPLY.name,
+      reply_to_text: CHAT_REPLY.text
+    });
+    inp.value = "";
+    clearChatReply();
+    tg.HapticFeedback.impactOccurred("light");
+    await fetchChatMessages(true);
+    setTimeout(() => fetchChatMessages(true), 2200);
+  } catch (e) {
+    errEl.innerText = e.message;
+    errEl.classList.remove("hidden");
+    tg.HapticFeedback.notificationOccurred("error");
+  }
+  btn.disabled = false;
+}
+
+async function adminDelChatMsg(id) {
+  try {
+    await api(`/api/chat/message/${id}`, "DELETE");
+    await fetchChatMessages(false);
+  } catch (e) { showToast(e.message, "error"); }
+}
+
+async function adminMuteChatUser(uid) {
+  if (!confirm("এই ইউজারকে চ্যাট থেকে মিউট করবেন ও তার সব মেসেজ ডিলিট করবেন?")) return;
+  try {
+    await api(`/api/chat/mute/${uid}`, "POST");
+    await fetchChatMessages(false);
+  } catch (e) { showToast(e.message, "error"); }
+}
+
+async function adminClearChat() {
+  if (!confirm("পুরো চ্যাট বক্সের সব মেসেজ ডিলিট করবেন?")) return;
+  try {
+    await api("/api/chat/clear", "POST", { initData });
+    await fetchChatMessages(true);
+  } catch (e) { showToast(e.message, "error"); }
+}
+
+function openRequestModal() {
+  history.pushState({ view: "modal" }, "");
+  document.getElementById("reqTitleInput").value = "";
+  document.getElementById("requestModal").classList.remove("hidden");
+}
+async function submitRequest() {
+  const title = document.getElementById("reqTitleInput").value.trim();
+  try {
+    await api("/api/request-video", "POST", { initData, title });
+    goBackOneStep();
+    showToast("আপনার রিকোয়েস্ট পাঠানো হয়েছে!", "success");
+  } catch (e) { showToast(e.message, "error"); }
+}
+
+function openSupportModal() {
+  history.pushState({ view: "modal" }, "");
+  supPhotoBase64 = "";
+  document.getElementById("supMsgInput").value = "";
+  document.getElementById("supFileLabel").innerText = "📷 স্ক্রিনশট / ছবি যুক্ত করুন (ঐচ্ছিক)";
+  document.getElementById("supportModal").classList.remove("hidden");
+}
+
+function previewSupportPhoto() {
+  const file = document.getElementById("supPhotoInput").files[0];
+  if (!file) return;
+  document.getElementById("supFileLabel").innerText = "⏳ ছবি প্রসেসিং হচ্ছে...";
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      const maxDim = 900;
+      let w = img.width, h = img.height;
+      if (w > maxDim || h > maxDim) {
+        const r = Math.min(maxDim / w, maxDim / h);
+        w = Math.round(w * r); h = Math.round(h * r);
+      }
+      canvas.width = w; canvas.height = h;
+      canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+      supPhotoBase64 = canvas.toDataURL("image/jpeg", 0.72);
+      document.getElementById("supFileLabel").innerText = "✅ ছবি যুক্ত হয়েছে (" + file.name.slice(0, 18) + ")";
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+async function submitSupport() {
+  const btn = document.getElementById("supSendBtn");
+  btn.disabled = true; btn.innerText = "পাঠানো হচ্ছে...";
+  try {
+    await api("/api/support", "POST", {
+      initData,
+      message: document.getElementById("supMsgInput").value.trim(),
+      photo_base64: supPhotoBase64
+    });
+    goBackOneStep();
+    showToast("আপনার মেসেজ অ্যাডমিনের কাছে পাঠানো হয়েছে!", "success");
+  } catch (e) { showToast(e.message, "error"); }
+  btn.disabled = false; btn.innerText = "📤 মেসেজ পাঠান";
+}
+
+async function doCheckin() {
+  try {
+    const res = await api("/api/checkin", "POST", { initData });
+    USER.coins = res.coins; updateUserUI();
+    showToast(`অভিনন্দন! +${res.reward} কয়েন পেয়েছেন!`, "success");
+  } catch (e) { showToast(e.message, "error"); }
+}
+
+async function buyVip() {
+  try {
+    const res = await api("/api/buy-vip", "POST", { initData });
+    USER.coins = res.coins; USER.is_vip = true; updateUserUI();
+    showToast("অভিনন্দন! ১ দিনের VIP অ্যাক্টিভ হয়েছে!", "success");
+  } catch (e) { showToast(e.message, "error"); }
+}
+
+function copyRef() {
+  navigator.clipboard.writeText(document.getElementById("refLinkInput").value);
+  showToast("রেফারেল লিংক কপি হয়েছে!", "success");
+}
+
+init();
+</script>
+</body>
+</html>
