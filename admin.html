@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="bn" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VideoVault Admin</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #07090e; color: #f8fafc; font-family: system-ui, sans-serif; }
+    .glass { background: rgba(19, 24, 38, 0.85); border: 1px solid rgba(255,255,255,0.08); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+  </style>
+</head>
+<body class="p-4 sm:p-8 max-w-5xl mx-auto space-y-5">
+
+  <input id="admThumbFile" type="file" accept="image/*" onchange="uploadAdminNewThumb()" class="hidden" />
+  <input id="aiAvatarFile" type="file" accept="image/*" onchange="uploadAiAvatar()" class="hidden" />
+
+  <!-- Login Box -->
+  <div id="loginBox" class="max-w-sm mx-auto mt-20 glass p-6 rounded-2xl space-y-4">
+    <h1 class="text-xl font-bold text-center text-cyan-400">🔐 Admin Login</h1>
+    <input id="adminPass" type="password" onkeydown="if(event.key==='Enter')login()" placeholder="Admin Password দিন" class="w-full px-4 py-2.5 rounded-xl bg-black/50 border border-white/10 text-sm"/>
+    <button onclick="login()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-bold text-sm">Login</button>
+  </div>
+
+  <!-- Dashboard -->
+  <div id="dash" class="hidden space-y-5">
+    <header class="flex flex-wrap justify-between items-center gap-3">
+      <h1 class="text-2xl font-bold bg-gradient-to-r from-cyan-400 to-purple-400 bg-clip-text text-transparent">⚡ VideoVault Admin</h1>
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="chatToggleBtn" onclick="toggleChatEnabled()" class="px-3.5 py-2 rounded-xl bg-cyan-500/20 text-cyan-300 text-xs font-bold border border-cyan-500/40">💬 Live Chat: ON</button>
+        <button id="maintBtn" onclick="toggleMaintenance()" class="px-3.5 py-2 rounded-xl bg-white/10 text-xs font-bold border border-white/10">🚧 Maintenance: OFF</button>
+        <button onclick="loadAll()" class="px-3.5 py-2 rounded-xl bg-white/10 text-xs font-bold">🔄 Refresh</button>
+      </div>
+    </header>
+
+    <!-- 5-Folder Navigation Bar -->
+    <nav class="flex gap-2 overflow-x-auto no-scrollbar pb-1 border-b border-white/10">
+      <button onclick="openFolder('dashboard')" id="tab-dashboard" class="px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-gradient-to-r from-cyan-400 to-blue-500 text-black shadow">📊 ড্যাশবোর্ড</button>
+      <button onclick="openFolder('videos')" id="tab-videos" class="px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-white/5 text-gray-300 border border-white/10">🎬 ভিডিও ও রিপোস্ট</button>
+      <button onclick="openFolder('chat')" id="tab-chat" class="px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-white/5 text-gray-300 border border-white/10">💬 চ্যাট ও রিকোয়েস্ট (<span id="reqCountBadge">0</span>)</button>
+      <button onclick="openFolder('marketing')" id="tab-marketing" class="px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-white/5 text-gray-300 border border-white/10">📢 মার্কেটিং ও কয়েন</button>
+      <button onclick="openFolder('settings')" id="tab-settings" class="px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-white/5 text-gray-300 border border-white/10">⚙️ সেটিংস</button>
+    </nav>
+
+    <!-- ==================== FOLDER 1: DASHBOARD & ANALYTICS ==================== -->
+    <section id="folder-dashboard" class="space-y-5">
+      <div class="grid grid-cols-2 sm:grid-cols-6 gap-3">
+        <div class="glass p-4 rounded-2xl border-emerald-500/30">
+          <div class="text-xs text-emerald-400 flex items-center gap-1.5 font-semibold">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span> লাইভ
+          </div>
+          <div id="stLive" class="text-2xl font-bold text-emerald-400 mt-1">0</div>
+        </div>
+        <div class="glass p-4 rounded-2xl"><div class="text-xs text-gray-400">মোট ইউজার</div><div id="stUsers" class="text-2xl font-bold text-cyan-400 mt-1">0</div></div>
+        <div class="glass p-4 rounded-2xl"><div class="text-xs text-gray-400">অ্যাক্টিভ (২৪ঘ)</div><div id="stActive" class="text-2xl font-bold text-teal-400 mt-1">0</div></div>
+        <div class="glass p-4 rounded-2xl"><div class="text-xs text-gray-400">ব্লকড (স্কিপড)</div><div id="stBlocked" class="text-2xl font-bold text-rose-400 mt-1">0</div></div>
+        <div class="glass p-4 rounded-2xl"><div class="text-xs text-gray-400">মোট ভিডিও</div><div id="stVideos" class="text-xl font-bold text-purple-400 mt-1">0</div></div>
+        <div class="glass p-4 rounded-2xl"><div class="text-xs text-gray-400">আনলক (২৪ঘ)</div><div id="stUnlocks" class="text-2xl font-bold text-amber-400 mt-1">0</div></div>
+      </div>
+
+      <div class="glass p-5 rounded-2xl space-y-3">
+        <h2 class="font-bold text-base text-cyan-400">📊 অ্যাড ও আনলক অ্যানালিটিক্স (আজ / গত ৭ দিন)</h2>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+          <div class="p-3 rounded-xl bg-purple-500/10 border border-purple-500/20">
+            <div class="text-xs text-purple-300">📺 Monetag</div>
+            <div id="anMonetag" class="text-lg font-extrabold text-white mt-1">0 / 0</div>
+          </div>
+          <div class="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/20">
+            <div class="text-xs text-cyan-300">🔗 Direct Link</div>
+            <div id="anDirect" class="text-lg font-extrabold text-white mt-1">0 / 0</div>
+          </div>
+          <div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20">
+            <div class="text-xs text-amber-300">🪙 Coins</div>
+            <div id="anCoin" class="text-lg font-extrabold text-white mt-1">0 / 0</div>
+          </div>
+          <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+            <div class="text-xs text-emerald-300">📤 Share Unlock</div>
+            <div id="anShare" class="text-lg font-extrabold text-white mt-1">0 / 0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid sm:grid-cols-2 gap-4">
+        <div class="glass p-5 rounded-2xl space-y-3">
+          <h2 class="font-bold text-base text-emerald-400">🌍 কোন দেশ থেকে দেখছে (Top Countries)</h2>
+          <div id="countryList" class="space-y-2 max-h-64 overflow-y-auto">
+            <p class="text-xs text-gray-400">লোড হচ্ছে...</p>
+          </div>
+        </div>
+
+        <div class="glass p-5 rounded-2xl space-y-3">
+          <h2 class="font-bold text-base text-amber-400">⏰ পিক টাইম (বাংলাদেশ AM/PM - গত ৭ দিন)</h2>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <div class="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20">
+              <div class="text-[11px] text-amber-300">🔥 সর্বোচ্চ ভিউ সময়</div>
+              <div id="anTopPeak" class="font-extrabold text-white mt-0.5">-</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/20">
+              <div class="text-[11px] text-cyan-300">💎 হাই-CPM পিক সময়</div>
+              <div id="anTopCpmPeak" class="font-extrabold text-white mt-0.5">-</div>
+            </div>
+          </div>
+          <div id="peakHoursBox" class="grid grid-cols-4 sm:grid-cols-6 gap-1.5 text-center max-h-48 overflow-y-auto"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 2: CATEGORIES, VIDEOS, SCHEDULE & AUTO-REPOST ==================== -->
+    <section id="folder-videos" class="hidden space-y-5">
+      <!-- Manual Category Manager -->
+      <div class="glass p-5 rounded-2xl space-y-3">
+        <h2 class="font-bold text-base text-cyan-400">📂 ম্যানুয়াল ক্যাটাগরি ম্যানেজার (অ্যাপ + বটে অটো দেখাবে)</h2>
+        <p class="text-xs text-gray-400">এখানে ইংলিশে ক্যাটাগরি যোগ করুন। ১৮+ ক্যাটাগরি হলে নিচের টিক চিহ্নটি অন রাখুন—তাহলে সাধারণ হোম পেজে লুকাবে এবং ক্লিকে বাংলায় বয়স যাচাইকরণের পপআপ আসবে।</p>
+        <div class="flex flex-wrap gap-2 items-center text-xs">
+          <input id="catNameInput" placeholder="Category Name (যেমন: Action, Korean, 18+)" class="flex-1 min-w-[180px] px-3 py-2.5 rounded-xl bg-black/40 border border-white/10 text-sm"/>
+          <label class="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-200 font-bold cursor-pointer">
+            <input id="catIs18Input" type="checkbox" class="accent-rose-500" />
+            <span>🔞 18+ পপআপ?</span>
+          </label>
+          <button onclick="addCategory()" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 text-black font-extrabold">+ Add Category</button>
+        </div>
+        <div id="catAdminList" class="space-y-1.5 pt-1"></div>
+      </div>
+
+      <div class="glass p-5 rounded-2xl space-y-3">
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <h2 class="font-bold text-base text-emerald-400">🔁 অটো-রিপোস্ট সিস্টেম (Zero-Bandwidth)</h2>
+          <span class="px-3 py-1 rounded-full bg-white/10 text-xs font-bold text-cyan-300">আজ রিপোস্ট হয়েছে: <b id="stRepostsToday">0</b></span>
+        </div>
+        <p class="text-xs text-gray-400">নির্ধারিত দিনের মধ্যে কোনো ভিডিওতে একটিও ভিউ না আসলে, সেটি অটোমেটিক নতুন রেগুলার পোস্টের মতো একদম ওপরে চলে আসবে ও নোটিফিকেশন চ্যানেলে পোস্ট যাবে।</p>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+          <div>
+            <label class="text-xs text-gray-400">Auto-Repost</label>
+            <select id="sAutoRepost" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10">
+              <option value="false">🔴 OFF (বন্ধ)</option>
+              <option value="true">🟢 ON (চালু)</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-xs text-gray-400">কত দিন ভিউ না থাকলে</label>
+            <input id="sRepostDays" type="number" min="1" value="7" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
+          </div>
+          <div>
+            <label class="text-xs text-gray-400">দিনে সর্বোচ্চ কয়টি</label>
+            <input id="sRepostDaily" type="number" min="1" value="2" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
+          </div>
+          <div>
+            <label class="text-xs text-gray-400">সর্বোচ্চ কয়বার (১ ভিডিও)</label>
+            <input id="sRepostMax" type="number" min="1" value="2" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
+          </div>
+        </div>
+        <button onclick="saveRepostSettings()" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-black font-bold text-xs">💾 Save Auto-Repost Settings</button>
+      </div>
+
+      <div class="glass p-5 rounded-2xl space-y-3">
+        <h2 class="font-bold text-base text-amber-400">🎬 মুভি/ভিডিও, থাম্বনেইল, শিডিউল ও রিপোস্ট ম্যানেজমেন্ট</h2>
+        <div id="vidList" class="space-y-2.5"></div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 3: LIVE CHAT & VIDEO REQUESTS ==================== -->
+    <section id="folder-chat" class="hidden space-y-5">
+      <div class="glass p-5 rounded-2xl space-y-3">
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <h2 class="font-bold text-base text-cyan-400">💬 লাইভ চ্যাট মডারেশন ও রিপ্লাই</h2>
+          <div class="flex gap-2">
+            <button onclick="loadAdminChat()" class="px-3 py-1.5 rounded-xl bg-white/10 text-xs font-bold">🔄 Refresh Chat</button>
+            <button onclick="clearAdminChat()" class="px-3 py-1.5 rounded-xl bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-bold">🧹 Clear All Chat</button>
+          </div>
+        </div>
+        <div id="adminAiErrBanner" class="hidden p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-300 font-semibold"></div>
+        <div id="adminChatBox" class="space-y-2 max-h-72 overflow-y-auto p-3 rounded-xl bg-black/40 border border-white/10">
+          <p class="text-xs text-gray-400">লোড হচ্ছে...</p>
+        </div>
+        <div class="flex gap-2">
+          <input id="adminChatInput" onkeydown="if(event.key==='Enter')sendAdminChat()" placeholder="👑 Admin হিসেবে সবার সাথে চ্যাটে কথা বলুন..." class="flex-1 px-3 py-2.5 rounded-xl bg-black/50 border border-white/10 text-sm"/>
+          <button onclick="sendAdminChat()" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 text-black font-bold text-xs">📤 Send as Admin</button>
+        </div>
+      </div>
+
+      <div class="glass p-5 rounded-2xl space-y-3">
+        <h2 class="font-bold text-base text-purple-400">📩 ইউজারদের মুভি/ভিডিও রিকোয়েস্ট</h2>
+        <div id="reqList" class="space-y-2 max-h-72 overflow-y-auto"></div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 4: MARKETING, TASKS & CONTEST ==================== -->
+    <section id="folder-marketing" class="hidden space-y-5">
+      <div class="grid sm:grid-cols-2 gap-4">
+        <div class="glass p-5 rounded-2xl space-y-3">
+          <h2 class="font-bold text-base text-pink-400">📢 ইউজার ব্রডকাস্ট (ব্লকড স্কিপ + অটো-ডিলিট)</h2>
+          <input id="bcPhoto" placeholder="ছবির লিংক (ঐচ্ছিক)" class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm"/>
+          <textarea id="bcText" rows="3" placeholder="ব্রডকাস্ট মেসেজ লিখুন (HTML সাপোর্টেড)..." class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm"></textarea>
+          <button onclick="sendBroadcast()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-600 font-bold text-sm">🚀 Send Broadcast</button>
+        </div>
+
+        <div class="glass p-5 rounded-2xl space-y-3">
+          <h2 class="font-bold text-base text-amber-400">🔔 ঘুমন্ত ইউজার ফিরিয়ে আনা (Wake-Up)</h2>
+          <div class="flex items-center gap-2 text-xs text-gray-300">
+            <span>কত দিন অ্যাক্টিভ না থাকলে মেসেজ যাবে:</span>
+            <input id="wuDays" type="number" value="3" class="w-20 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-sm"/>
+          </div>
+          <textarea id="wuText" rows="3" placeholder="ঘুমন্ত ইউজারদের মেসেজ..." class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm">🔥 অনেক দিন পর আমাদের অ্যাপে দারুণ সব নতুন মুভি ও ভিডিও এসেছে! এখনি দেখে নিন 👇</textarea>
+          <button onclick="sendWakeup()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-black font-bold text-sm">🔔 Send Wake-Up Alert</button>
+        </div>
+      </div>
+
+      <div class="grid sm:grid-cols-2 gap-4">
+        <div class="glass p-5 rounded-2xl space-y-3">
+          <h2 class="font-bold text-base text-emerald-400">🎯 Earn Coins Task Center</h2>
+          <div class="space-y-2 text-xs">
+            <input id="tTitle" placeholder="টাস্কের নাম (যেমন: গ্রুপে জয়েন করুন)" class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
+            <div class="flex gap-2">
+              <input id="tUrl" placeholder="লিংক (https://t.me/...)" class="flex-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
+              <input id="tReward" type="number" placeholder="কয়েন" value="15" class="w-20 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
+            </div>
+            <button onclick="addTask()" class="w-full py-2 rounded-xl bg-emerald-500 text-black font-bold">+ Add Task</button>
+          </div>
+          <div id="taskAdminList" class="space-y-1.5 pt-2"></div>
+        </div>
+
+        <div class="glass p-5 rounded-2xl space-y-3">
+          <h2 class="font-bold text-base text-amber-400">🏆 সাপ্তাহিক রেফারেল কনটেস্ট</h2>
+          <div class="space-y-2 text-xs">
+            <label class="text-gray-400">পুরস্কার (Prize Text)</label>
+            <input id="sContestPrize" class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
+            <label class="text-gray-400">শেষ তারিখ (যেমন: ৩০ নভেম্বর)</label>
+            <input id="sContestEnd" class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
+          </div>
+          <button onclick="saveSettings()" class="w-full py-2 rounded-xl bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 font-bold text-xs">💾 Save Contest Info</button>
+          <button onclick="resetContest()" class="w-full py-2.5 rounded-xl bg-rose-500/20 border border-rose-500/30 text-rose-300 font-bold text-xs">🔄 নতুন সপ্তাহের জন্য কনটেস্ট রিসেট করুন</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 5: ALL SYSTEM SETTINGS ==================== -->
+    <section id="folder-settings" class="hidden space-y-5">
+      <div class="glass p-5 rounded-2xl space-y-4">
+        <h2 class="font-bold text-base text-cyan-400">⚙️ বিজ্ঞাপন, ভাইরাল গ্রোথ, চ্যানেল ও সিস্টেম সেটিংস</h2>
+        <div class="grid sm:grid-cols-2 gap-3 text-sm">
+          <div><label class="text-xs text-gray-400">App Name</label><input id="sAppName" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Welcome Notice</label><input id="sNotice" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Monetag Zone ID</label><input id="sMonetag" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Ad Timer (Seconds)</label><input id="sTimer" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Unlock Expiry (Hours)</label><input id="sExpiry" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">VIP Price (Coins / 1 Day)</label><input id="sVipPrice" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Unlock All Parts Price (Coins)</label><input id="sAllPrice" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Ads Needed for All Parts (যেমন: 3)</label><input id="sAdsForAll" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Invites Needed for Auto-VIP (যেমন: 3)</label><input id="sInvitesVip" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Welcome Bonus (নতুন রেফার ইউজারের কয়েন)</label><input id="sWelcomeBonus" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Friend Watch Commission (বন্ধু অ্যাড দেখলে কয়েন)</label><input id="sFriendComm" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Mystery Gift Box (৩ দিনে ১ বার)</label>
+            <select id="sMysteryBox" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10">
+              <option value="true">🟢 ON (চালু)</option>
+              <option value="false">🔴 OFF (বন্ধ)</option>
+            </select>
+          </div>
+          <div><label class="text-xs text-gray-400">Daily Free Hour (নির্দিষ্ট সময়ে ফ্রি ড্রপ)</label>
+            <select id="sFreeHourEnable" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10">
+              <option value="false">🔴 OFF (বন্ধ)</option>
+              <option value="true">🟢 ON (চালু)</option>
+            </select>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div><label class="text-xs text-gray-400">শুরুর সময় (BD 24h)</label><input id="sFreeHourStart" placeholder="21:00" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+            <div><label class="text-xs text-gray-400">স্থায়িত্ব (মিনিট)</label><input id="sFreeHourDur" type="number" placeholder="30" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          </div>
+          <div><label class="text-xs text-gray-400">Share to Unlock</label>
+            <select id="sShareEnable" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10">
+              <option value="true">🟢 ON (চালু)</option>
+              <option value="false">🔴 OFF (বন্ধ)</option>
+            </select>
+          </div>
+          <div><label class="text-xs text-gray-400">Chat Slow Mode (Seconds)</label><input id="sChatSlow" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Bot Auto-Delete (Hours)</label><input id="sAutoDel" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Backup Bot Token (Failover - ঐচ্ছিক)</label><input id="sBackupToken" placeholder="123456:ABC..." class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Maintenance Message</label><input id="sMaintMsg" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Notification Channel ID (-100...)</label><input id="sNotifCh" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Watch Button Text</label><input id="sWatchTxt" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Tutorial Button Text</label><input id="sTutTxt" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Tutorial Video Link</label><input id="sTutUrl" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Custom Channel Button Text (Notification)</label><input id="sCustTxt" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Custom Channel Link (Notification)</label><input id="sCustUrl" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Bot Start: Main Channel Name</label><input id="sMainName" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Bot Start: Main Channel Link</label><input id="sMainUrl" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Bot Start: Request Channel Name</label><input id="sReqName" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Bot Start: Request Channel Link</label><input id="sReqUrl" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+        </div>
+
+        <!-- Simple Mobile-Friendly Banner & Native Ad Controls -->
+        <div class="p-4 rounded-2xl bg-black/30 border border-cyan-400/20 space-y-4">
+          <h3 class="text-xs font-extrabold text-cyan-300">📢 ব্যানার ও নেটিভ অ্যাড সেটিংস (অটো-সাইজ, কোনো বক্স ছাড়া)</h3>
+
+          <!-- 1. Normal Banner Ad -->
+          <div class="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2.5">
+            <div class="text-xs font-bold text-amber-300">🖼️ ১. নরমাল ব্যানার অ্যাড (যেমন: 320x50)</div>
+            <div>
+              <label class="text-xs text-gray-400">কোথায় দেখাবে</label>
+              <select id="sBannerPlacement" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-sm">
+                <option value="top_detail">হোমের উপরে + ভিডিও পেজের ভেতরে (Recommended)</option>
+                <option value="top">শুধু হোমের উপরে</option>
+                <option value="detail">শুধু ভিডিও পেজের ভেতরে</option>
+                <option value="off">বন্ধ (OFF)</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-xs text-gray-400">নরমাল ব্যানার কোড (Adsterra 320x50 বা যেকোনো ব্যানার HTML/Script)</label>
+              <textarea id="sBannerAd" rows="3" placeholder="<script ...></script>" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs font-mono"></textarea>
+            </div>
+          </div>
+
+          <!-- 2. Native Banner Ad -->
+          <div class="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2.5">
+            <div class="text-xs font-bold text-emerald-300">✨ ২. নেটিভ ব্যানার অ্যাড (Native Ad)</div>
+            <div class="grid sm:grid-cols-2 gap-3 text-sm">
+              <div>
+                <label class="text-xs text-gray-400">কোথায় দেখাবে</label>
+                <select id="sNativePlacement" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10">
+                  <option value="feed">হোমে প্রতি N ভিডিও পরপর (Recommended)</option>
+                  <option value="both">প্রতি N ভিডিও পরপর + ভিডিও পেজের ভেতরে</option>
+                  <option value="detail">শুধু ভিডিও পেজের ভেতরে</option>
+                  <option value="off">বন্ধ (OFF)</option>
+                </select>
+              </div>
+              <div>
+                <label class="text-xs text-gray-400">কয়টি ভিডিওর পর দেখাবে</label>
+                <input id="sAdEveryN" type="number" min="1" value="5" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10"/>
+              </div>
+            </div>
+            <div>
+              <label class="text-xs text-gray-400">নেটিভ অ্যাড কোড (Native HTML / Script এখানে দিন)</label>
+              <textarea id="sNativeAd" rows="3" placeholder="<script ...></script><div id='container-...'></div>" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs font-mono"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Smart AI Live Chat & Search Settings -->
+        <div class="p-4 rounded-2xl bg-black/30 border border-pink-400/25 space-y-3">
+          <h3 class="text-xs font-extrabold text-pink-300">🤖 স্মার্ট AI (লাইভ চ্যাট + মুভি সার্চ অ্যাসিস্ট্যান্ট)</h3>
+          <div class="grid sm:grid-cols-2 gap-3 text-sm">
+            <div>
+              <label class="text-xs text-gray-400">AI চ্যাট বট</label>
+              <select id="sAiEnabled" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10">
+                <option value="true">🟢 ON (চালু)</option>
+                <option value="false">🔴 OFF (বন্ধ)</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-xs text-gray-400">রিপ্লাই বিরতি (কত সেকেন্ড পরপর)</label>
+              <input id="sAiCooldown" type="number" min="3" value="8" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10"/>
+            </div>
+            <div>
+              <label class="text-xs text-gray-400">মেয়েটির নাম</label>
+              <input id="sAiName" placeholder="তানহা" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10"/>
+            </div>
+            <div>
+              <label class="text-xs text-gray-400">কথা বলার ধরন (Style)</label>
+              <input id="sAiStyle" placeholder="মিষ্টি, মজার ও হালকা রোমান্টিক" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10"/>
+            </div>
+          </div>
+          <div class="space-y-1.5">
+            <label class="text-xs text-gray-400">প্রোফাইল ছবি (লিংক দিন অথবা গ্যালারি থেকে আপলোড করুন)</label>
+            <div class="flex items-center gap-2">
+              <img id="aiAvatarPreview" src="https://via.placeholder.com/80" class="w-10 h-10 rounded-full object-cover border border-pink-400/40 shrink-0 bg-white/5"/>
+              <input id="sAiAvatar" placeholder="https://i.ibb.co/..." oninput="document.getElementById('aiAvatarPreview').src=this.value||'https://via.placeholder.com/80'" class="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs"/>
+              <button type="button" onclick="pickAiAvatar()" class="px-3 py-2 rounded-xl bg-pink-500/20 border border-pink-400/30 text-pink-300 text-xs font-bold shrink-0">📷 আপলোড</button>
+            </div>
+          </div>
+          <div>
+            <label class="text-xs text-gray-400">Groq API Keys (প্রতি লাইনে একটি করে একাধিক ফ্রি Key দিন — ১টা শেষ হলে অটো পরেরটা চলবে)</label>
+            <textarea id="sGroqKeys" rows="3" placeholder="gsk_xxxxxxxxxxxx&#10;gsk_yyyyyyyyyyyy" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs font-mono"></textarea>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="testAiChat()" class="px-4 py-2 rounded-xl bg-pink-500/20 border border-pink-400/40 text-pink-200 font-bold text-xs">🧪 AI টেস্ট করুন (আগে Save চাপুন)</button>
+            <span id="aiTestResult" class="text-xs text-gray-300 break-all"></span>
+          </div>
+        </div>
+
+        <div>
+          <label class="text-xs text-gray-400">Direct Links (প্রতি লাইনে একটি করে আনলিমিটেড লিংক দিন - র‍্যান্ডমলি ওপেন হবে)</label>
+          <textarea id="sDirectLinks" rows="3" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm"></textarea>
+        </div>
+        <div>
+          <label class="text-xs text-gray-400">Force Join Channel IDs (প্রতি লাইনে শুধু Channel ID বা @username দিন — বটকে চ্যানেলে Admin রাখবেন)</label>
+          <textarea id="sForceCh" rows="3" placeholder="-1001234567890&#10;@mychannel" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm font-mono"></textarea>
+        </div>
+        <button onclick="saveSettings()" class="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-black font-bold text-sm">💾 Save All Settings</button>
+      </div>
+    </section>
+  </div>
+
+<script>
+let PASS = "", statsTimer = null, chatTimer = null, MAINT_MODE = false, CHAT_ENABLED = true, TASKS_ARR = [], CATS_ARR = [], THUMB_EDIT_ID = "";
+const FOLDERS = ["dashboard", "videos", "chat", "marketing", "settings"];
+
+function esc(str) {
+  return String(str || "").replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+}
+
+function openFolder(name) {
+  FOLDERS.forEach(f => {
+    document.getElementById("folder-" + f).classList.toggle("hidden", f !== name);
+    const btn = document.getElementById("tab-" + f);
+    if (f === name) {
+      btn.className = "px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-gradient-to-r from-cyan-400 to-blue-500 text-black shadow";
+    } else {
+      btn.className = "px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-white/5 text-gray-300 border border-white/10";
+    }
+  });
+}
+
+async function admApi(url, method="GET", body=null) {
+  const opts = { method, headers: { "Content-Type": "application/json", "x-admin-pass": PASS } };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || "Unauthorized or Error");
+  return data;
+}
+
+async function login() {
+  PASS = document.getElementById("adminPass").value;
+  try {
+    await loadAll();
+    document.getElementById("loginBox").classList.add("hidden");
+    document.getElementById("dash").classList.remove("hidden");
+    openFolder("dashboard");
+    clearInterval(statsTimer);
+    clearInterval(chatTimer);
+    statsTimer = setInterval(refreshStatsOnly, 20000);
+    chatTimer = setInterval(loadAdminChat, 6000);
+  } catch { alert("ভুল পাসওয়ার্ড!"); }
+}
+
+async function refreshStatsOnly() {
+  try {
+    const st = await admApi("/api/admin/stats");
+    document.getElementById("stLive").innerText = st.live_online || 0;
+    document.getElementById("stUsers").innerText = st.total_users;
+    document.getElementById("stActive").innerText = st.active_24h;
+    document.getElementById("stBlocked").innerText = st.blocked_users || 0;
+    document.getElementById("stVideos").innerHTML = st.scheduled_videos > 0
+      ? `${st.total_videos} <span class="text-xs text-amber-400">(⏰ ${st.scheduled_videos})</span>`
+      : st.total_videos;
+    document.getElementById("stUnlocks").innerText = st.unlocks_24h;
+    document.getElementById("stRepostsToday").innerText = st.reposts_today || 0;
+
+    document.getElementById("anMonetag").innerText = `${st.ad_today.monetag} / ${st.ad_7d.monetag}`;
+    document.getElementById("anDirect").innerText = `${st.ad_today.direct} / ${st.ad_7d.direct}`;
+    document.getElementById("anCoin").innerText = `${st.ad_today.coin} / ${st.ad_7d.coin}`;
+    document.getElementById("anShare").innerText = `${st.ad_today.share} / ${st.ad_7d.share}`;
+
+    const cList = st.countries || [];
+    document.getElementById("countryList").innerHTML = cList.length
+      ? cList.map(c => `
+        <div class="p-2.5 rounded-xl bg-black/40 flex items-center justify-between text-xs">
+          <div class="flex items-center gap-2">
+            <span class="text-base">${esc(c.flag)}</span>
+            <b>${esc(c.name)}</b>
+            ${c.high_cpm ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">💎 High CPM</span>` : ""}
+          </div>
+          <div class="text-right">
+            <span class="text-cyan-400 font-bold">${c.users} ইউজার</span>
+            <span class="text-gray-400 ml-1.5">• ${c.hits_7d} অ্যাক্টিভিটি</span>
+          </div>
+        </div>`).join("")
+      : `<p class="text-xs text-gray-400">ইউজাররা অ্যাপ ওপেন করলেই দেশের তথ্য এখানে দেখাবে।</p>`;
+
+    document.getElementById("anTopPeak").innerText = st.top_peak_label || "-";
+    document.getElementById("anTopCpmPeak").innerText = st.top_cpm_peak_label || "-";
+    const hrs = st.peak_hours || [];
+    const maxHit = Math.max(1, ...hrs.map(h => h.total));
+    document.getElementById("peakHoursBox").innerHTML = hrs.map(h => {
+      const isHot = h.total > 0 && h.total >= maxHit * 0.7;
+      return `
+        <div class="p-1.5 rounded-lg border ${isHot ? 'bg-amber-500/20 border-amber-400/40' : 'bg-black/40 border-white/5'}">
+          <div class="text-[10px] font-bold ${isHot ? 'text-amber-300' : 'text-gray-400'}">${esc(h.label)}</div>
+          <div class="text-xs font-extrabold text-white">${h.total}</div>
+          ${h.high_cpm > 0 ? `<div class="text-[9px] text-emerald-400">💎${h.high_cpm}</div>` : `<div class="text-[9px] text-gray-600">-</div>`}
+        </div>`;
+    }).join("");
+  } catch {}
+}
+
+function updateMaintBtn() {
+  const btn = document.getElementById("maintBtn");
+  btn.innerText = MAINT_MODE ? "🚧 Maintenance: ON" : "🚧 Maintenance: OFF";
+  btn.className = MAINT_MODE
+    ? "px-3.5 py-2 rounded-xl bg-rose-500/20 text-rose-300 text-xs font-bold border border-rose-500/40"
+    : "px-3.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 text-xs font-bold border border-emerald-500/40";
+}
+
+function updateChatToggleBtn() {
+  const btn = document.getElementById("chatToggleBtn");
+  btn.innerText = CHAT_ENABLED ? "💬 Live Chat: ON" : "💬 Live Chat: OFF";
+  btn.className = CHAT_ENABLED
+    ? "px-3.5 py-2 rounded-xl bg-cyan-500/20 text-cyan-300 text-xs font-bold border border-cyan-500/40"
+    : "px-3.5 py-2 rounded-xl bg-rose-500/20 text-rose-300 text-xs font-bold border border-rose-500/40";
+}
+
+async function toggleMaintenance() {
+  MAINT_MODE = !MAINT_MODE;
+  await admApi("/api/admin/settings", "POST", { maintenance_mode: MAINT_MODE });
+  updateMaintBtn();
+}
+
+async function toggleChatEnabled() {
+  CHAT_ENABLED = !CHAT_ENABLED;
+  await admApi("/api/admin/settings", "POST", { chat_enabled: CHAT_ENABLED });
+  updateChatToggleBtn();
+}
+
+async function loadAdminChat() {
+  try {
+    const data = await admApi("/api/admin/chat");
+    CHAT_ENABLED = Boolean(data.enabled);
+    updateChatToggleBtn();
+    const errBan = document.getElementById("adminAiErrBanner");
+    if (data.last_ai_error) {
+      errBan.innerText = "⚠️ সর্বশেষ AI এরর: " + data.last_ai_error;
+      errBan.classList.remove("hidden");
+    } else {
+      errBan.classList.add("hidden");
+    }
+    const box = document.getElementById("adminChatBox");
+    const isNearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 80;
+    if (!data.messages.length) {
+      box.innerHTML = `<p class="text-xs text-gray-400 text-center py-6">কোনো চ্যাট মেসেজ নেই।</p>`;
+      return;
+    }
+    box.innerHTML = data.messages.map(m => {
+      const t = new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const roleTag = m.role === "admin"
+        ? `<span class="px-1.5 py-0.5 rounded bg-cyan-400 text-black text-[10px] font-bold">👑 ADMIN</span>`
+        : (m.role === "ai"
+          ? `<span class="px-1.5 py-0.5 rounded bg-pink-400 text-black text-[10px] font-bold">✨ AI</span>`
+          : (m.role === "vip" ? `<span class="px-1.5 py-0.5 rounded bg-amber-400 text-black text-[10px] font-bold">VIP</span>` : ""));
+      const replyLine = m.reply_to_name ? `<div class="text-[10px] text-gray-400 bg-black/30 px-2 py-0.5 rounded mb-1">↩️ <b>${esc(m.reply_to_name)}:</b> ${esc(m.reply_to_text)}</div>` : "";
+      return `
+        <div class="p-2.5 rounded-xl bg-white/5 flex justify-between items-start gap-2 text-xs">
+          <div class="space-y-0.5 min-w-0 flex-1">
+            ${replyLine}
+            <div class="flex items-center gap-1.5">
+              <b class="${m.role==='admin' ? 'text-cyan-300' : (m.role==='ai' ? 'text-pink-300' : 'text-white')}">${esc(m.name)}</b> ${roleTag}
+              <span class="text-[10px] text-gray-400">${m.user_id > 0 ? `(ID: ${m.user_id}) ` : ""}${t}</span>
+            </div>
+            <p class="text-gray-200 break-words">${esc(m.text)}</p>
+          </div>
+          <div class="flex gap-1.5 shrink-0">
+            ${m.role !== 'admin' && m.role !== 'ai' && m.user_id > 0 ? `<button onclick="toggleMuteChat(${m.user_id})" class="px-2 py-1 rounded bg-amber-500/20 text-amber-300">${m.muted ? '🔊 Unmute' : '🚫 Mute'}</button>` : ""}
+            <button onclick="delAdminChat('${m.id}')" class="px-2 py-1 rounded bg-rose-500/20 text-rose-300">🗑️</button>
+          </div>
+        </div>`;
+    }).join("");
+    if (isNearBottom) box.scrollTop = box.scrollHeight;
+  } catch {}
+}
+
+async function testAiChat() {
+  const out = document.getElementById("aiTestResult");
+  out.innerText = "⏳ টেস্ট হচ্ছে...";
+  out.className = "text-xs text-amber-300 break-all";
+  try {
+    const res = await admApi("/api/admin/test-ai", "POST");
+    if (res.ok) {
+      out.innerText = "✅ কাজ করছে! উত্তর: " + res.reply;
+      out.className = "text-xs text-emerald-300 font-semibold break-all";
+    } else {
+      out.innerText = "❌ সমস্যা: " + (res.detail || "Unknown");
+      out.className = "text-xs text-rose-300 font-semibold break-all";
+    }
+  } catch (e) {
+    out.innerText = "❌ এরর: " + e.message;
+    out.className = "text-xs text-rose-300 font-semibold break-all";
+  }
+}
+
+async function sendAdminChat() {
+  const inp = document.getElementById("adminChatInput");
+  const text = inp.value.trim();
+  if (!text) return;
+  await admApi("/api/admin/chat/send", "POST", { text });
+  inp.value = "";
+  await loadAdminChat();
+  const box = document.getElementById("adminChatBox");
+  box.scrollTop = box.scrollHeight;
+}
+
+async function delAdminChat(id) {
+  await admApi(`/api/admin/chat/message/${id}`, "DELETE");
+  loadAdminChat();
+}
+
+async function toggleMuteChat(uid) {
+  await admApi(`/api/admin/chat/mute/${uid}`, "POST");
+  loadAdminChat();
+}
+
+async function clearAdminChat() {
+  if (!confirm("সব চ্যাট মেসেজ স্থায়ীভাবে ডিলিট করবেন?")) return;
+  await admApi("/api/admin/chat/clear", "POST");
+  loadAdminChat();
+}
+
+function pickAiAvatar() {
+  const inp = document.getElementById("aiAvatarFile");
+  inp.value = "";
+  inp.click();
+}
+
+function uploadAiAvatar() {
+  const file = document.getElementById("aiAvatarFile").files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    const img = new Image();
+    img.onload = async () => {
+      const canvas = document.createElement("canvas");
+      const maxDim = 400;
+      let w = img.width, h = img.height;
+      if (w > maxDim || h > maxDim) {
+        const r = Math.min(maxDim / w, maxDim / h);
+        w = Math.round(w * r); h = Math.round(h * r);
+      }
+      canvas.width = w; canvas.height = h;
+      canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+      const b64 = canvas.toDataURL("image/jpeg", 0.9);
+      try {
+        const res = await admApi("/api/admin/upload-ai-avatar", "POST", { photo_base64: b64 });
+        document.getElementById("sAiAvatar").value = res.url;
+        document.getElementById("aiAvatarPreview").src = res.url;
+        alert("✅ AI প্রোফাইল ছবি আপলোড ও সেভ হয়েছে!");
+      } catch (err) { alert(err.message); }
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+// ---------------- CATEGORY MANAGER ----------------
+function renderCatAdmin() {
+  const box = document.getElementById("catAdminList");
+  if (!CATS_ARR.length) {
+    box.innerHTML = `<p class="text-xs text-gray-400">কোনো ক্যাটাগরি নেই। ওপর থেকে নতুন ক্যাটাগরি যোগ করুন।</p>`;
+    return;
+  }
+  box.innerHTML = CATS_ARR.map((c, i) => `
+    <div class="p-2.5 rounded-xl bg-black/40 flex flex-wrap justify-between items-center gap-2 text-xs">
+      <div class="flex items-center gap-2">
+        <span class="px-2 py-0.5 rounded bg-white/10 font-mono text-[10px] text-gray-400">${i + 1}</span>
+        <b class="text-sm text-white">${esc(c.name)}</b>
+        ${c.is_18 ? `<span class="px-2 py-0.5 rounded-full bg-rose-500/25 border border-rose-400/40 text-rose-200 text-[10px] font-bold">🔞 18+ Warning ON</span>` : ""}
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button onclick="moveCategory(${i}, -1)" class="px-2 py-1 rounded bg-white/10 text-gray-300" title="ওপরে নিন">▲</button>
+        <button onclick="moveCategory(${i}, 1)" class="px-2 py-1 rounded bg-white/10 text-gray-300" title="নিচে নিন">▼</button>
+        <button onclick="toggleCategory18(${i})" class="px-2 py-1 rounded ${c.is_18 ? 'bg-rose-500/25 text-rose-200' : 'bg-white/10 text-gray-300'}">${c.is_18 ? '🔞 ON' : '🔞 OFF'}</button>
+        <button onclick="removeCategory(${i})" class="px-2 py-1 rounded bg-rose-500/20 text-rose-400">🗑</button>
+      </div>
+    </div>`).join("");
+}
+
+async function addCategory() {
+  const name = document.getElementById("catNameInput").value.trim();
+  const is18 = document.getElementById("catIs18Input").checked;
+  if (!name) return alert("ক্যাটাগরির নাম লিখুন (ইংলিশে)!");
+  let slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  if (name.includes("18+")) slug = "18plus";
+  if (!slug || CATS_ARR.some(x => x.id === slug)) slug = (slug || "cat") + "_" + Date.now();
+  CATS_ARR.push({ id: slug, name, is_18: is18 });
+  document.getElementById("catNameInput").value = "";
+  document.getElementById("catIs18Input").checked = false;
+  renderCatAdmin();
+  await admApi("/api/admin/settings", "POST", { categories: CATS_ARR });
+}
+
+async function removeCategory(idx) {
+  if (!confirm("এই ক্যাটাগরিটি মুছে ফেলবেন?")) return;
+  CATS_ARR.splice(idx, 1);
+  renderCatAdmin();
+  await admApi("/api/admin/settings", "POST", { categories: CATS_ARR });
+}
+
+async function toggleCategory18(idx) {
+  CATS_ARR[idx].is_18 = !CATS_ARR[idx].is_18;
+  renderCatAdmin();
+  await admApi("/api/admin/settings", "POST", { categories: CATS_ARR });
+}
+
+async function moveCategory(idx, dir) {
+  const newIdx = idx + dir;
+  if (newIdx < 0 || newIdx >= CATS_ARR.length) return;
+  const tmp = CATS_ARR[idx];
+  CATS_ARR[idx] = CATS_ARR[newIdx];
+  CATS_ARR[newIdx] = tmp;
+  renderCatAdmin();
+  await admApi("/api/admin/settings", "POST", { categories: CATS_ARR });
+}
+
+async function loadAll() {
+  await refreshStatsOnly();
+  await loadAdminChat();
+  const s = await admApi("/api/admin/settings");
+  MAINT_MODE = Boolean(s.maintenance_mode);
+  CHAT_ENABLED = s.chat_enabled !== false;
+  updateMaintBtn();
+  updateChatToggleBtn();
+  TASKS_ARR = Array.isArray(s.tasks) ? s.tasks : [];
+  renderTaskAdmin();
+  CATS_ARR = Array.isArray(s.categories) ? s.categories : [];
+  renderCatAdmin();
+
+  document.getElementById("sAutoRepost").value = s.auto_repost_enabled ? "true" : "false";
+  document.getElementById("sRepostDays").value = s.repost_inactive_days || 7;
+  document.getElementById("sRepostDaily").value = s.repost_daily_limit || 2;
+  document.getElementById("sRepostMax").value = s.repost_max_count || 2;
+
+  document.getElementById("sAppName").value = s.app_name || "";
+  document.getElementById("sNotice").value = s.welcome_notice || "";
+  document.getElementById("sMonetag").value = s.monetag_zone_id || "";
+  document.getElementById("sTimer").value = s.ad_timer || 15;
+  document.getElementById("sExpiry").value = s.unlock_expiry_hours || 24;
+  document.getElementById("sVipPrice").value = s.vip_coin_price || 50;
+  document.getElementById("sAllPrice").value = s.unlock_all_coin_price || 30;
+  document.getElementById("sAdsForAll").value = s.ads_for_all_parts || 3;
+  document.getElementById("sInvitesVip").value = s.invites_for_vip || 3;
+  document.getElementById("sWelcomeBonus").value = s.welcome_bonus_coins ?? 20;
+  document.getElementById("sFriendComm").value = s.friend_commission_coins ?? 2;
+  document.getElementById("sMysteryBox").value = s.mystery_box_enabled === false ? "false" : "true";
+  document.getElementById("sFreeHourEnable").value = s.free_hour_enabled ? "true" : "false";
+  document.getElementById("sFreeHourStart").value = s.free_hour_start || "21:00";
+  document.getElementById("sFreeHourDur").value = s.free_hour_duration || 30;
+  document.getElementById("sBannerPlacement").value = s.banner_placement || "top_detail";
+  document.getElementById("sBannerAd").value = s.banner_ad_code || "";
+  document.getElementById("sNativePlacement").value = s.native_placement || "feed";
+  document.getElementById("sAdEveryN").value = s.ad_every_n_videos || 5;
+  document.getElementById("sNativeAd").value = s.native_ad_code || "";
+  document.getElementById("sAiEnabled").value = s.ai_chat_enabled === false ? "false" : "true";
+  document.getElementById("sAiCooldown").value = s.ai_cooldown_sec || 8;
+  document.getElementById("sAiName").value = s.ai_bot_name || "তানহা";
+  document.getElementById("sAiStyle").value = s.ai_bot_style || "মিষ্টি, মজার ও হালকা রোমান্টিক";
+  document.getElementById("sAiAvatar").value = s.ai_bot_avatar || "";
+  document.getElementById("aiAvatarPreview").src = s.ai_bot_avatar || "https://via.placeholder.com/80";
+  document.getElementById("sGroqKeys").value = (s.groq_api_keys || []).join("\n");
+  document.getElementById("sShareEnable").value = s.share_unlock_enabled === false ? "false" : "true";
+  document.getElementById("sChatSlow").value = s.chat_slow_seconds || 10;
+  document.getElementById("sAutoDel").value = s.auto_delete_hours || 6;
+  document.getElementById("sBackupToken").value = s.backup_bot_token || "";
+  document.getElementById("sMaintMsg").value = s.maintenance_msg || "";
+  document.getElementById("sContestPrize").value = s.contest_prize || "";
+  document.getElementById("sContestEnd").value = s.contest_end_date || "";
+  document.getElementById("wuDays").value = s.wakeup_days || 3;
+  document.getElementById("sNotifCh").value = s.notification_channel_id || "";
+  document.getElementById("sWatchTxt").value = s.watch_btn_text || "";
+  document.getElementById("sTutTxt").value = s.tutorial_btn_text || "";
+  document.getElementById("sTutUrl").value = s.tutorial_btn_url || "";
+  document.getElementById("sCustTxt").value = s.custom_btn_text || "";
+  document.getElementById("sCustUrl").value = s.custom_btn_url || "";
+  document.getElementById("sMainName").value = s.main_channel_name || "🔵 মেইন চ্যানেল";
+  document.getElementById("sMainUrl").value = s.main_channel_url || "";
+  document.getElementById("sReqName").value = s.request_channel_name || "🟡 রিকোয়েস্ট চ্যানেল";
+  document.getElementById("sReqUrl").value = s.request_channel_url || "";
+  document.getElementById("sDirectLinks").value = (s.direct_links || []).join("\n");
+  document.getElementById("sForceCh").value = (s.force_channels || []).map(x => typeof x === "string" ? x : x.id).join("\n");
+
+  const reqs = await admApi("/api/admin/requests");
+  document.getElementById("reqCountBadge").innerText = reqs.length;
+  document.getElementById("reqList").innerHTML = reqs.length
+    ? reqs.map(r => `
+      <div class="p-3 rounded-xl bg-black/40 flex justify-between items-center text-xs">
+        <div><b>${esc(r.title)}</b> <span class="text-gray-400">by ${esc(r.name)} • ${r.date}</span></div>
+        <button onclick="delReq('${r.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-400">✅ Done</button>
+      </div>`).join("")
+    : `<p class="text-xs text-gray-400">কোনো নতুন রিকোয়েস্ট নেই।</p>`;
+
+  const vids = await admApi("/api/admin/videos");
+  document.getElementById("vidList").innerHTML = vids.map(v => `
+    <div class="p-3 rounded-xl bg-black/40 flex flex-wrap justify-between items-center gap-3 text-xs">
+      <div class="flex items-center gap-3 min-w-0">
+        <img id="admThumb-${v.id}" src="${esc(v.thumbnail || 'https://via.placeholder.com/160x90')}" class="w-16 h-9 rounded-lg object-cover bg-white/5 border border-white/10 shrink-0"/>
+        <div class="space-y-0.5 min-w-0">
+          <div class="truncate"><span class="text-cyan-400 font-bold">${v.serial_num ? `#${String(v.serial_num).padStart(2,'0')} ` : ''}</span><b>${esc(v.title)}</b></div>
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400">
+            <span>(${v.parts} Files • 👁 ${v.views})</span>
+            ${v.content_type === "movie" ? `<span class="px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 text-[10px] font-bold">🎬 Movie</span>` : (v.content_type === "series" ? `<span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[10px] font-bold">📺 Series</span>` : "")}
+            ${v.category_name ? `<span class="px-1.5 py-0.5 rounded bg-white/10 text-gray-200 text-[10px] font-bold">📂 ${esc(v.category_name)}</span>` : ""}
+            ${v.is_18 ? `<span class="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[10px] font-bold">🔞 18+</span>` : ""}
+            ${v.is_published
+              ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">🟢 Live</span>`
+              : `<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">⏰ ${v.publish_at_bd ? esc(v.publish_at_bd) : 'Draft'}</span>`
+            }
+            ${v.repost_count > 0 ? `<span class="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-bold">🔁 ${v.repost_count}</span>` : ""}
+          </div>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        ${v.has_thumb_backup ? `<button onclick="reloadThumbAdmin('${v.id}', this)" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 font-bold">🖼️ Reload</button>` : ""}
+        <button onclick="pickNewThumb('${v.id}')" class="px-2.5 py-1 rounded-lg bg-blue-500/20 text-blue-300 font-bold">📷 Change Thumb</button>
+        ${!v.is_published
+          ? `<button onclick="publishVidNow('${v.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-bold">🚀 Publish Now</button>`
+          : `<button onclick="repostVidNow('${v.id}')" class="px-2.5 py-1 rounded-lg bg-purple-500/20 text-purple-300 font-bold">🔁 Repost</button>`
+        }
+        <button onclick="toggleProt('${v.id}')" class="px-2.5 py-1 rounded-lg ${v.protect ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'}">
+          ${v.protect ? '🔒 Forward OFF' : '🔓 Forward ON'}
+        </button>
+        <button onclick="delVid('${v.id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-400">🗑 Delete</button>
+      </div>
+    </div>`).join("");
+}
+
+async function reloadThumbAdmin(id, btn) {
+  const orig = btn.innerText;
+  btn.disabled = true; btn.innerText = "⏳";
+  try {
+    const res = await admApi(`/api/admin/video/${id}/reload-thumb`, "POST");
+    const img = document.getElementById(`admThumb-${id}`);
+    if (img) img.src = res.thumbnail;
+    alert("✅ Storage Channel থেকে থাম্বনেইল রিলোড হয়েছে!");
+  } catch (e) { alert(e.message); }
+  btn.disabled = false; btn.innerText = orig;
+}
+
+function pickNewThumb(id) {
+  THUMB_EDIT_ID = id;
+  const inp = document.getElementById("admThumbFile");
+  inp.value = "";
+  inp.click();
+}
+
+function uploadAdminNewThumb() {
+  const file = document.getElementById("admThumbFile").files[0];
+  if (!file || !THUMB_EDIT_ID) return;
+  const vidId = THUMB_EDIT_ID;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    const img = new Image();
+    img.onload = async () => {
+      const canvas = document.createElement("canvas");
+      const maxDim = 1600;
+      let w = img.width, h = img.height;
+      if (w > maxDim || h > maxDim) {
+        const r = Math.min(maxDim / w, maxDim / h);
+        w = Math.round(w * r); h = Math.round(h * r);
+      }
+      canvas.width = w; canvas.height = h;
+      canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+      const b64 = canvas.toDataURL("image/jpeg", 0.92);
+      try {
+        const res = await admApi(`/api/admin/video/${vidId}/update-thumb`, "POST", { photo_base64: b64 });
+        const preview = document.getElementById(`admThumb-${vidId}`);
+        if (preview) preview.src = res.thumbnail;
+        alert("✅ নতুন থাম্বনেইল আপলোড ও Storage Channel-এ ব্যাকআপ হয়েছে!");
+        loadAll();
+      } catch (err) { alert(err.message); }
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+function renderTaskAdmin() {
+  document.getElementById("taskAdminList").innerHTML = TASKS_ARR.map((t, i) => `
+    <div class="p-2 rounded-lg bg-black/40 flex justify-between items-center text-xs">
+      <span>${esc(t.title)} (+${t.reward} 🪙)</span>
+      <button onclick="removeTask(${i})" class="text-rose-400 px-2">🗑</button>
+    </div>`).join("");
+}
+
+async function addTask() {
+  const title = document.getElementById("tTitle").value.trim();
+  const url = document.getElementById("tUrl").value.trim();
+  const reward = Number(document.getElementById("tReward").value || 10);
+  if (!title) return alert("টাস্কের নাম দিন!");
+  TASKS_ARR.push({ id: "t_" + Date.now(), title, url, reward });
+  document.getElementById("tTitle").value = "";
+  document.getElementById("tUrl").value = "";
+  renderTaskAdmin();
+  await admApi("/api/admin/settings", "POST", { tasks: TASKS_ARR });
+}
+
+async function removeTask(idx) {
+  TASKS_ARR.splice(idx, 1);
+  renderTaskAdmin();
+  await admApi("/api/admin/settings", "POST", { tasks: TASKS_ARR });
+}
+
+async function saveRepostSettings() {
+  await admApi("/api/admin/settings", "POST", {
+    auto_repost_enabled: document.getElementById("sAutoRepost").value === "true",
+    repost_inactive_days: Math.max(1, Number(document.getElementById("sRepostDays").value || 7)),
+    repost_daily_limit: Math.max(1, Number(document.getElementById("sRepostDaily").value || 2)),
+    repost_max_count: Math.max(1, Number(document.getElementById("sRepostMax").value || 2))
+  });
+  alert("✅ Auto-Repost সেটিংস সেভ হয়েছে!");
+}
+
+async function saveSettings() {
+  await admApi("/api/admin/settings", "POST", {
+    app_name: document.getElementById("sAppName").value,
+    welcome_notice: document.getElementById("sNotice").value,
+    monetag_zone_id: document.getElementById("sMonetag").value.trim(),
+    ad_timer: Number(document.getElementById("sTimer").value),
+    unlock_expiry_hours: Number(document.getElementById("sExpiry").value),
+    vip_coin_price: Number(document.getElementById("sVipPrice").value),
+    unlock_all_coin_price: Number(document.getElementById("sAllPrice").value),
+    ads_for_all_parts: Math.max(1, Number(document.getElementById("sAdsForAll").value || 3)),
+    invites_for_vip: Math.max(1, Number(document.getElementById("sInvitesVip").value || 3)),
+    welcome_bonus_coins: Math.max(0, Number(document.getElementById("sWelcomeBonus").value || 0)),
+    friend_commission_coins: Math.max(0, Number(document.getElementById("sFriendComm").value || 0)),
+    mystery_box_enabled: document.getElementById("sMysteryBox").value === "true",
+    free_hour_enabled: document.getElementById("sFreeHourEnable").value === "true",
+    free_hour_start: document.getElementById("sFreeHourStart").value.trim() || "21:00",
+    free_hour_duration: Math.max(1, Number(document.getElementById("sFreeHourDur").value || 30)),
+    banner_placement: document.getElementById("sBannerPlacement").value,
+    banner_ad_code: document.getElementById("sBannerAd").value.trim(),
+    native_placement: document.getElementById("sNativePlacement").value,
+    ad_every_n_videos: Math.max(1, Number(document.getElementById("sAdEveryN").value || 5)),
+    native_ad_code: document.getElementById("sNativeAd").value.trim(),
+    ai_chat_enabled: document.getElementById("sAiEnabled").value === "true",
+    ai_cooldown_sec: Math.max(3, Number(document.getElementById("sAiCooldown").value || 8)),
+    ai_bot_name: document.getElementById("sAiName").value.trim() || "তানহা",
+    ai_bot_style: document.getElementById("sAiStyle").value.trim() || "মিষ্টি, মজার ও হালকা রোমান্টিক",
+    ai_bot_avatar: document.getElementById("sAiAvatar").value.trim(),
+    groq_api_keys: document.getElementById("sGroqKeys").value.split("\n").map(x => x.trim()).filter(Boolean),
+    share_unlock_enabled: document.getElementById("sShareEnable").value === "true",
+    chat_slow_seconds: Number(document.getElementById("sChatSlow").value || 10),
+    auto_delete_hours: Number(document.getElementById("sAutoDel").value),
+    backup_bot_token: document.getElementById("sBackupToken").value.trim(),
+    maintenance_msg: document.getElementById("sMaintMsg").value,
+    contest_prize: document.getElementById("sContestPrize").value,
+    contest_end_date: document.getElementById("sContestEnd").value,
+    wakeup_days: Number(document.getElementById("wuDays").value || 3),
+    notification_channel_id: document.getElementById("sNotifCh").value.trim(),
+    watch_btn_text: document.getElementById("sWatchTxt").value,
+    tutorial_btn_text: document.getElementById("sTutTxt").value,
+    tutorial_btn_url: document.getElementById("sTutUrl").value.trim(),
+    custom_btn_text: document.getElementById("sCustTxt").value,
+    custom_btn_url: document.getElementById("sCustUrl").value.trim(),
+    main_channel_name: document.getElementById("sMainName").value,
+    main_channel_url: document.getElementById("sMainUrl").value.trim(),
+    request_channel_name: document.getElementById("sReqName").value,
+    request_channel_url: document.getElementById("sReqUrl").value.trim(),
+    direct_links: document.getElementById("sDirectLinks").value.split("\n").map(x => x.trim()).filter(Boolean),
+    force_channels: document.getElementById("sForceCh").value.split("\n").map(x => x.trim()).filter(Boolean)
+  });
+  alert("✅ সব সেটিংস সেভ হয়েছে!");
+}
+
+async function sendBroadcast() {
+  await admApi("/api/admin/broadcast", "POST", {
+    photo: document.getElementById("bcPhoto").value.trim(),
+    text: document.getElementById("bcText").value
+  });
+  alert("🚀 ব্রডকাস্ট শুরু হয়েছে (ব্লকড ইউজার অটো স্কিপ হবে)!");
+}
+
+async function sendWakeup() {
+  await admApi("/api/admin/wakeup", "POST", {
+    days: Number(document.getElementById("wuDays").value || 3),
+    text: document.getElementById("wuText").value
+  });
+  alert("🔔 ঘুমন্ত ইউজারদের কাছে মেসেজ পাঠানো শুরু হয়েছে!");
+}
+
+async function resetContest() {
+  if (!confirm("সবাইয়ের সাপ্তাহিক রেফারেল পয়েন্ট ০ করে দেবেন?")) return;
+  await admApi("/api/admin/reset-contest", "POST");
+  alert("🏆 নতুন সপ্তাহের জন্য কনটেস্ট রিসেট হয়েছে!");
+}
+
+async function publishVidNow(id) {
+  if (!confirm("এখনি ভিডিওটি পাবলিশ ও নোটিফিকেশন চ্যানেলে পাঠাবেন?")) return;
+  await admApi(`/api/admin/video/${id}/publish`, "POST");
+  loadAll();
+  alert("🚀 ভিডিওটি লাইভ হয়ে গেছে!");
+}
+
+async function repostVidNow(id) {
+  if (!confirm("এই ভিডিওটি নতুন পোস্টের মতো সবার ওপরে ও চ্যানেলে রিপোস্ট করবেন?")) return;
+  await admApi(`/api/admin/video/${id}/repost`, "POST");
+  loadAll();
+  alert("🔁 ভিডিওটি সবার ওপরে ও নোটিফিকেশন চ্যানেলে রিপোস্ট হয়েছে!");
+}
+
+async function delReq(id) { await admApi(`/api/admin/request/${id}`, "DELETE"); loadAll(); }
+async function toggleProt(id) { await admApi(`/api/admin/video/${id}/protect`, "PATCH"); loadAll(); }
+async function delVid(id) { if(confirm("ডিলিট করবেন?")) { await admApi(`/api/admin/video/${id}`, "DELETE"); loadAll(); } }
+</script>
+</body>
+</html>
