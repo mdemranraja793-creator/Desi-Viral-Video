@@ -1,4 +1,4 @@
-import os, io, re, time, hmac, hashlib, json, random, asyncio, urllib.parse, base64, ipaddress
+import os, io, re, html, time, hmac, hashlib, json, random, asyncio, urllib.parse, base64, ipaddress
 from datetime import datetime, timedelta, timezone, date
 from contextlib import asynccontextmanager
 
@@ -71,6 +71,7 @@ AI_CATALOG_CACHE = {"items": [], "expires": 0}
 AI_SEARCH_CACHE = {}
 IP_GEO_CACHE = {}
 CHAT_COOLDOWN = {}
+BOT_NOTICE_COOLDOWN = {}
 AD_SESSIONS = {}
 UPLOAD_LOCK = asyncio.Lock()
 AI_STATE = {"last_reply_ts": 0.0, "key_idx": 0, "lock": None, "last_error": ""}
@@ -1472,13 +1473,60 @@ async def cb_finish_upload(call: types.CallbackQuery, state: FSMContext):
             await send_channel_notification(vid)
     await call.message.edit_text("🎉 সম্পন্ন হয়েছে! কনটেন্ট এবং নোটিফিকেশন লাইভ হয়ে গেছে।")
 
+async def _delete_after_delay(chat_id: int, message_id: int, delay: int = 10):
+    await asyncio.sleep(delay)
+    try:
+        await bot.delete_message(chat_id, message_id)
+    except Exception:
+        pass
+
 @dp.message()
 async def cleanup_spam(message: types.Message):
     if message.from_user.id in ADMIN_IDS:
         return
     try:
         await message.delete()
-    except:
+    except Exception:
+        pass
+    if message.chat.type != "private" or not MINI_APP_URL:
+        return
+
+    uid = message.from_user.id
+    now_ts = time.time()
+    if (now_ts - BOT_NOTICE_COOLDOWN.get(uid, 0)) < 8:
+        return
+    BOT_NOTICE_COOLDOWN[uid] = now_ts
+
+    raw_q = re.sub(r"\s+", " ", (message.text or "")).strip()
+    btn_url = MINI_APP_URL
+    btn_text = "🔍 অ্যাপে গিয়ে সার্চ করুন"
+    notice_txt = (
+        "⚠️ <b>বটে লিখে মেসেজ বা সার্চ করবেন না!</b>\n\n"
+        "🔍 মুভি বা ওয়েব সিরিজ খুঁজতে নিচের বাটনে ক্লিক করে সরাসরি অ্যাপের সার্চ বক্স ব্যবহার করুন 👇\n\n"
+        "⏳ <i>(এই মেসেজটি ১০ সেকেন্ড পর অটোমেটিক ডিলিট হয়ে যাবে)</i>"
+    )
+
+    if len(raw_q) >= 2:
+        matched = await videos_col.find_one(
+            {"is_published": {"$ne": False}, "is_18": {"$ne": True}, "title": {"$regex": re.escape(raw_q[:40]), "$options": "i"}},
+            {"_id": 1, "title": 1}
+        )
+        if matched:
+            btn_url = f"{MINI_APP_URL}?vid={str(matched['_id'])}"
+            btn_text = f"🎬 দেখুন: {matched['title'][:22]}"
+            notice_txt = (
+                f"⚠️ <b>বটে মেসেজ করবেন না!</b>\n\n"
+                f"🎬 <b>{html.escape(matched['title'])}</b> আমাদের অ্যাপে রয়েছে! নিচের বাটনে ক্লিক করে সরাসরি দেখুন 👇\n\n"
+                f"⏳ <i>(এই মেসেজটি ১০ সেকেন্ড পর অটোমেটিক ডিলিট হয়ে যাবে)</i>"
+            )
+        else:
+            btn_url = f"{MINI_APP_URL}?q={urllib.parse.quote(raw_q[:50])}"
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=btn_text, web_app=WebAppInfo(url=btn_url))]])
+    try:
+        sent = await bot.send_message(message.chat.id, notice_txt, parse_mode="HTML", reply_markup=kb)
+        asyncio.create_task(_delete_after_delay(message.chat.id, sent.message_id, 10))
+    except Exception:
         pass
 
 # ---------------- BACKGROUND WORKERS ----------------
@@ -1727,6 +1775,71 @@ async def api_auth(request: Request, bg: BackgroundTasks):
         }
     }
 
+@app.get("/api/search-suggest")
+async def api_search_suggest(q: str = "", cat: str = "", allow_18: int = 0):
+    q = (q or "").strip()
+    if len(q) < 1:
+        return {"items": [], "ai_matched": False}
+
+    cfg = await get_settings()
+    cats = get_cfg_categories(cfg)
+    cat = (cat or "").strip()
+    selected_cat = next((c for c in cats if c.get("id") == cat), None) if (cat and cat != "all") else None
+    is_18_cat = bool(selected_cat and selected_cat.get("is_18"))
+
+    if is_18_cat and allow_18 != 1:
+        return {"items": [], "ai_matched": False}
+
+    query = {"is_published": {"$ne": False}}
+    if is_18_cat:
+        query["$or"] = [{"category": cat}, {"is_18": True}]
+    else:
+        query["is_18"] = {"$ne": True}
+        if cat and cat != "all":
+            low_cat = cat.lower()
+            if low_cat in ("movies", "movie"):
+                query["$or"] = [{"content_type": "movie"}, {"category": cat}]
+            elif low_cat in ("web_series", "series", "webseries"):
+                query["$or"] = [{"content_type": "series"}, {"category": cat}]
+            else:
+                query["category"] = cat
+
+    q_num = q.lstrip("#").strip()
+    safe_q = re.escape(q)
+    q_cond = (
+        {"$or": [{"title": {"$regex": safe_q, "$options": "i"}}, {"serial_num": int(q_num)}]}
+        if q_num.isdigit()
+        else {"title": {"$regex": safe_q, "$options": "i"}}
+    )
+    full_q = {"$and": [query, q_cond]} if "$or" in query else {**query, **q_cond}
+
+    docs = await videos_col.find(
+        full_q,
+        {"title": 1, "thumbnail": 1, "serial_num": 1, "content_type": 1, "category_name": 1, "parts": 1}
+    ).sort("created_at", -1).limit(8).to_list(8)
+
+    ai_matched = False
+    if len(docs) == 0 and len(q) >= 2 and cfg.get("groq_api_keys"):
+        ai_docs = await ai_smart_movie_search(q, allow_18=(is_18_cat and allow_18 == 1), cfg=cfg)
+        if ai_docs:
+            docs = ai_docs[:8]
+            ai_matched = True
+
+    items = []
+    for v in docs:
+        parts = v.get("parts", [])
+        items.append({
+            "id": str(v["_id"]),
+            "serial_num": v.get("serial_num", 0),
+            "title": v["title"],
+            "thumbnail": v.get("thumbnail", ""),
+            "content_type": v.get("content_type", "video"),
+            "category_name": v.get("category_name", ""),
+            "qualities": list(dict.fromkeys(p.get("quality") for p in parts if p.get("quality"))),
+            "parts_count": len(parts)
+        })
+    return {"items": items, "ai_matched": ai_matched}
+
 @app.get("/api/videos")
 async def api_videos(q: str = "", page: int = 1, cat: str = "", allow_18: int = 0):
     cat = (cat or "").strip()
@@ -1760,10 +1873,11 @@ async def api_videos(q: str = "", page: int = 1, cat: str = "", allow_18: int = 
 
     if q:
         q_num = q.lstrip("#").strip()
+        safe_q = re.escape(q)
         q_cond = (
-            {"$or": [{"title": {"$regex": q, "$options": "i"}}, {"serial_num": int(q_num)}]}
+            {"$or": [{"title": {"$regex": safe_q, "$options": "i"}}, {"serial_num": int(q_num)}]}
             if q_num.isdigit()
-            else {"title": {"$regex": q, "$options": "i"}}
+            else {"title": {"$regex": safe_q, "$options": "i"}}
         )
         if "$or" in query:
             query = {"$and": [query, q_cond]}
