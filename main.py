@@ -103,34 +103,49 @@ def get_cfg_categories(cfg: dict) -> list:
     return DEFAULT_CATEGORIES
 
 def detect_video_quality(file_name: str, caption: str, width: int, height: int) -> tuple:
-    text = f"{file_name or ''} {caption or ''}".lower()
-    if re.search(r"(?:2160p|4k|uhd)", text):
-        return ("4K", 2160)
-    if re.search(r"(?:1440p|2k)", text):
-        return ("1440p", 1440)
-    if re.search(r"(?:1080p|fhd|full\s*hd)", text):
-        return ("1080p", 1080)
-    if re.search(r"(?:720p|\bhd\b)", text):
-        return ("720p", 720)
-    if re.search(r"(?:480p|\bsd\b)", text):
-        return ("480p", 480)
-    if re.search(r"360p", text):
-        return ("360p", 360)
-    if re.search(r"240p", text):
+    # ১) ভিডিওর আসল Width × Height দিয়ে কোয়ালিটি নির্ণয় (সবচেয়ে নির্ভুল)
+    if width > 0 or height > 0:
+        if height >= 1800 or width >= 3400:
+            return ("4K", 2160)
+        if height >= 1300 or width >= 2300:
+            return ("1440p", 1440)
+        if height >= 900 or width >= 1700:
+            return ("1080p", 1080)
+        if height >= 600 or width >= 1150:
+            return ("720p", 720)
+        if height >= 400 or width >= 700:
+            return ("480p", 480)
+        if height >= 300 or width >= 500:
+            return ("360p", 360)
         return ("240p", 240)
 
-    if height >= 1900 or width >= 3500:
-        return ("4K", 2160)
-    if height >= 1300 or width >= 2300:
-        return ("1440p", 1440)
-    if height >= 950 or width >= 1700:
-        return ("1080p", 1080)
-    if height >= 650 or width >= 1150:
-        return ("720p", 720)
-    if height >= 420 or width >= 750:
-        return ("480p", 480)
-    if height > 0:
-        return ("360p", 360)
+    # ২) Document ফাইল হলে শুধু file_name থেকে স্পষ্ট রেজোলিউশন ট্যাগ চেক
+    fn = (file_name or "").lower()
+    patterns = [
+        (r"(?:^|[^a-z0-9])(2160p|4k)(?:[^a-z0-9]|$)", "4K", 2160),
+        (r"(?:^|[^a-z0-9])(1440p|2k)(?:[^a-z0-9]|$)", "1440p", 1440),
+        (r"(?:^|[^a-z0-9])(1080p|fhd)(?:[^a-z0-9]|$)", "1080p", 1080),
+        (r"(?:^|[^a-z0-9])720p(?:[^a-z0-9]|$)", "720p", 720),
+        (r"(?:^|[^a-z0-9])480p(?:[^a-z0-9]|$)", "480p", 480),
+        (r"(?:^|[^a-z0-9])360p(?:[^a-z0-9]|$)", "360p", 360),
+        (r"(?:^|[^a-z0-9])240p(?:[^a-z0-9]|$)", "240p", 240),
+    ]
+    for pat, lbl, rnk in patterns:
+        if re.search(pat, fn):
+            return (lbl, rnk)
+
+    # ৩) file_name-এ না থাকলে caption-এ একক কোনো রেজোলিউশন ট্যাগ আছে কি না চেক
+    cap = (caption or "").lower()
+    found = re.findall(r"(?:^|[^a-z0-9])(2160p|1440p|1080p|720p|480p|360p|240p)(?:[^a-z0-9]|$)", cap)
+    uniq = list(dict.fromkeys(found))
+    if len(uniq) == 1:
+        rank_map = {
+            "2160p": ("4K", 2160), "1440p": ("1440p", 1440),
+            "1080p": ("1080p", 1080), "720p": ("720p", 720),
+            "480p": ("480p", 480), "360p": ("360p", 360), "240p": ("240p", 240)
+        }
+        return rank_map[uniq[0]]
+
     return ("", 0)
 
 def format_part_title(content_type: str, part_num: int, quality: str, file_size: float) -> str:
@@ -682,7 +697,7 @@ async def send_channel_notification(video_doc: dict):
     cat_line = f"📂 <b>Category:</b> {cat_name}\n" if cat_name else ""
 
     if ctype == "movie":
-        quals = [p.get("quality") for p in parts if p.get("quality")]
+        quals = list(dict.fromkeys(p.get("quality") for p in parts if p.get("quality")))
         info_line = f"🎞️ <b>Quality:</b> {' • '.join(quals) if quals else f'{parts_count:02d} Files'}\n"
     elif ctype == "series":
         info_line = f"📺 <b>Total Episodes:</b> {parts_count:02d}\n"
@@ -815,7 +830,7 @@ async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
             message_id=part["message_id"],
             caption=cap,
             parse_mode="HTML",
-            protect_content=vid.get("protect_content", True),
+            protect_content=vid.get("protect_content", False),
             reply_markup=kb
         )
         await log_bot_msg(uid, sent.message_id)
@@ -834,7 +849,7 @@ async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
                 message_id=part["message_id"],
                 caption=cap,
                 parse_mode="HTML",
-                protect_content=vid.get("protect_content", True),
+                protect_content=vid.get("protect_content", False),
                 reply_markup=kb
             )
         finally:
@@ -1218,7 +1233,7 @@ async def handle_title(message: types.Message, state: FSMContext):
         "thumb_file_id": data.get("thumb_file_id", ""),
         "thumb_msg_id": data.get("thumb_msg_id"),
         "parts": pending,
-        "protect_content": True,
+        "protect_content": False,
         "is_published": False,
         "views": 0,
         "repost_count": 0,
@@ -1788,7 +1803,7 @@ async def api_videos(q: str = "", page: int = 1, cat: str = "", allow_18: int = 
             "category": v.get("category", ""),
             "category_name": v.get("category_name", ""),
             "is_18": bool(v.get("is_18", False)),
-            "qualities": [p.get("quality") for p in parts if p.get("quality")],
+            "qualities": list(dict.fromkeys(p.get("quality") for p in parts if p.get("quality"))),
             "parts_count": len(parts), "views": v.get("views", 0),
             "created_at": v["created_at"].strftime("%d %b %Y")
         }
@@ -2482,11 +2497,17 @@ async def admin_list_videos(x_admin_pass: str = Header(None)):
             "parts": len(v.get("parts", [])),
             "views": v.get("views", 0),
             "repost_count": v.get("repost_count", 0),
-            "protect": v.get("protect_content", True),
+            "protect": v.get("protect_content", False),
             "is_published": pub,
             "publish_at_bd": format_bd_ampm(pub_at) if (not pub and pub_at) else ""
         })
     return res
+
+@app.post("/api/admin/videos/allow-forward-all")
+async def admin_allow_forward_all(x_admin_pass: str = Header(None)):
+    verify_admin(x_admin_pass)
+    await videos_col.update_many({}, {"$set": {"protect_content": False}})
+    return {"ok": True}
 
 @app.post("/api/admin/video/{vid_id}/reload-thumb")
 async def admin_reload_thumb(vid_id: str, x_admin_pass: str = Header(None)):
@@ -2588,7 +2609,7 @@ async def admin_toggle_protect(vid_id: str, x_admin_pass: str = Header(None)):
     if not ObjectId.is_valid(vid_id):
         raise HTTPException(400, "Invalid video ID")
     vid = await videos_col.find_one({"_id": ObjectId(vid_id)})
-    new_val = not vid.get("protect_content", True)
+    new_val = not vid.get("protect_content", False)
     await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$set": {"protect_content": new_val}})
     return {"protect": new_val}
 
