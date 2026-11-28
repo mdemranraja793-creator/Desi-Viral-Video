@@ -93,10 +93,14 @@
     <button onclick="document.getElementById('noticeBanner').classList.add('hidden')" class="text-gray-400 text-lg leading-none px-1">&times;</button>
   </div>
 
-  <!-- Search Bar -->
-  <div id="searchWrap" class="px-4 mt-3">
-    <input id="searchInput" oninput="debounceSearch()" type="text" placeholder="🔍 মুভি, সিরিজ বা #নম্বর দিয়ে খুঁজুন (বাংলা/English)..."
-      class="w-full px-4 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-sm placeholder:text-gray-400 focus:outline-none focus:border-cyan-400/60 focus:bg-white/[0.07] transition" />
+  <!-- Search Bar + Live Search Instant Dropdown -->
+  <div id="searchWrap" class="px-4 mt-3 relative z-30">
+    <div class="relative flex items-center">
+      <input id="searchInput" oninput="onSearchInput()" onfocus="if(this.value.trim())onSearchInput()" onkeydown="if(event.key==='Enter'){hideSearchSuggest();loadVideos(true);this.blur();}" type="text" placeholder="🔍 ১-২ অক্ষর লিখে মুভি, সিরিজ বা #নম্বর খুঁজুন..."
+        class="w-full pl-4 pr-10 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-sm placeholder:text-gray-400 focus:outline-none focus:border-cyan-400/60 focus:bg-white/[0.07] transition" />
+      <button id="clearSearchBtn" onclick="clearSearchInput()" class="hidden absolute right-2.5 w-6 h-6 rounded-full bg-white/10 text-gray-300 text-xs font-bold flex items-center justify-center active:scale-90">✕</button>
+    </div>
+    <div id="searchSuggestBox" class="hidden absolute left-4 right-4 top-full mt-1.5 glass rounded-2xl border border-cyan-400/30 shadow-2xl max-h-80 overflow-y-auto divide-y divide-white/5 z-50"></div>
   </div>
 
   <!-- Sparkling Non-Scrolling English Category Pills -->
@@ -454,7 +458,7 @@
 const tg = window.Telegram.WebApp;
 tg.expand();
 const initData = tg.initData;
-let USER = {}, CONFIG = {}, CUR_VID = null, CUR_PART = null, page = 1, hasMore = true, isLoadingFeed = false, renderedFeedCount = 0, searchTimer = null;
+let USER = {}, CONFIG = {}, CUR_VID = null, CUR_PART = null, page = 1, hasMore = true, isLoadingFeed = false, renderedFeedCount = 0, searchTimer = null, suggestTimer = null;
 let ALL_TRENDING = [], ALL_VIDEOS_MAP = {}, AD_UNLOCK_MODE = "single";
 let adStartTime = 0, adRequiredSec = 15, adActive = false, shareActive = false, adTimerInterval = null, trendScrollInt = null, heroScrollInt = null;
 let lastTab = "home", supPhotoBase64 = "", chatPollInt = null, toastTimer = null, freeHourInt = null, liveActItems = [], liveActIdx = 0;
@@ -702,6 +706,7 @@ function renderCategories() {
 
 function selectCategory(catId) {
   tg.HapticFeedback.selectionChanged();
+  hideSearchSuggest();
   const cats = CONFIG.categories || [];
   const catObj = cats.find(c => c.id === catId);
   if (catObj && catObj.is_18 && !age18Confirmed) {
@@ -773,11 +778,18 @@ async function init() {
       document.head.appendChild(s);
     }
 
+    const params = new URLSearchParams(window.location.search);
+    const urlVid = params.get("vid");
+    const urlQ = params.get("q");
+    if (urlQ && !urlVid) {
+      document.getElementById("searchInput").value = urlQ;
+      document.getElementById("clearSearchBtn").classList.remove("hidden");
+    }
+
     await loadVideos(true);
     setupInfiniteScroll();
     startLiveActivityLoop();
 
-    const urlVid = new URLSearchParams(window.location.search).get("vid");
     const startParam = tg.initDataUnsafe?.start_param || "";
     let targetVid = urlVid || "";
     if (!targetVid && startParam.startsWith("vid_")) {
@@ -1120,6 +1132,108 @@ function buildCineCard(v, badgeText="") {
     </div>`;
 }
 
+// ---------------- LIVE INSTANT SEARCH DROPDOWN (1-2 CHARS) ----------------
+function hideSearchSuggest() {
+  document.getElementById("searchSuggestBox").classList.add("hidden");
+}
+
+function clearSearchInput() {
+  const inp = document.getElementById("searchInput");
+  inp.value = "";
+  document.getElementById("clearSearchBtn").classList.add("hidden");
+  hideSearchSuggest();
+  _renderTabUI("home", false);
+  loadVideos(true);
+}
+
+function renderSearchSuggestions(items, q, aiMatched=false) {
+  const box = document.getElementById("searchSuggestBox");
+  if (!q) { box.classList.add("hidden"); return; }
+  if (!items || !items.length) {
+    box.innerHTML = `
+      <div class="p-3.5 text-center space-y-2">
+        <p class="text-xs text-gray-300">"${esc(q)}" নামে এখনো কিছু পাওয়া যায়নি!</p>
+        <button onclick="hideSearchSuggest();openRequestModal();" class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 text-white text-[11px] font-bold">📩 মুভিটি রিকোয়েস্ট করুন</button>
+      </div>`;
+    box.classList.remove("hidden");
+    return;
+  }
+
+  let header = aiMatched
+    ? `<div class="px-3 py-1.5 text-[10px] font-bold text-pink-300 bg-pink-500/10">🤖 AI স্মার্ট সাজেশন</div>`
+    : `<div class="px-3 py-1.5 text-[10px] font-bold text-cyan-300 bg-white/5">⚡ লাইভ সাজেশন (${items.length}) — ক্লিক করে দেখুন</div>`;
+
+  box.innerHTML = header + items.map(v => {
+    const sTag = v.serial_num ? `#${String(v.serial_num).padStart(2, "0")} • ` : "";
+    const info = formatCardRightBadge(v);
+    return `
+      <button onclick="hideSearchSuggest();openVideo('${v.id}');" class="w-full p-2.5 flex items-center gap-2.5 text-left hover:bg-white/10 active:bg-white/15 transition">
+        <img src="${esc(v.thumbnail || 'https://via.placeholder.com/160x90')}" class="w-16 h-9 rounded-lg object-cover shrink-0 bg-white/5 border border-white/10"/>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-bold text-white line-clamp-1">${sTag}${esc(v.title)}</div>
+          <div class="text-[10px] text-cyan-300 mt-0.5">${v.category_name ? esc(v.category_name) + ' • ' : ''}${esc(info)}</div>
+        </div>
+        <span class="text-xs text-cyan-400 font-bold shrink-0">▶</span>
+      </button>`;
+  }).join("");
+  box.classList.remove("hidden");
+}
+
+function onSearchInput() {
+  const q = document.getElementById("searchInput").value.trim();
+  document.getElementById("clearSearchBtn").classList.toggle("hidden", !q);
+
+  if (!q) {
+    hideSearchSuggest();
+    clearTimeout(suggestTimer);
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      _renderTabUI("home", false);
+      loadVideos(true);
+    }, 150);
+    return;
+  }
+
+  // ১) ইনস্ট্যান্ট ক্লায়েন্ট-সাইড ম্যাচ (0ms ল্যাগ)
+  const lowQ = q.toLowerCase();
+  const qNum = q.replace(/^#/, "");
+  const localMatches = Object.values(ALL_VIDEOS_MAP).filter(v => {
+    if (v.is_18 && !age18Confirmed) return false;
+    return (v.title || "").toLowerCase().includes(lowQ) || (qNum && String(v.serial_num || "") === qNum);
+  }).slice(0, 6);
+  if (localMatches.length) {
+    renderSearchSuggestions(localMatches, q, false);
+  }
+
+  // ২) সার্ভার থেকে লাইভ সার্চ সাজেশন (১৮০ মিলিসেকেন্ড পর)
+  clearTimeout(suggestTimer);
+  suggestTimer = setTimeout(async () => {
+    try {
+      const cats = CONFIG.categories || [];
+      const curCatObj = cats.find(c => c.id === CUR_CAT);
+      const allow18 = (curCatObj && curCatObj.is_18 && age18Confirmed) ? 1 : 0;
+      const res = await api(`/api/search-suggest?q=${encodeURIComponent(q)}&cat=${encodeURIComponent(CUR_CAT)}&allow_18=${allow18}`);
+      if (document.getElementById("searchInput").value.trim() === q) {
+        renderSearchSuggestions(res.items || [], q, Boolean(res.ai_matched));
+      }
+    } catch {}
+  }, 180);
+
+  // ৩) নিচের মেইন ফিডও আপডেট হবে
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    _renderTabUI("home", false);
+    loadVideos(true);
+  }, 600);
+}
+
+document.addEventListener("click", (ev) => {
+  const sw = document.getElementById("searchWrap");
+  if (sw && !sw.contains(ev.target)) {
+    hideSearchSuggest();
+  }
+});
+
 async function loadVideos(reset=false) {
   if (isLoadingFeed) return;
   if (reset) { page = 1; hasMore = true; renderedFeedCount = 0; }
@@ -1238,14 +1352,6 @@ function startAutoScroll() {
   }, 3500);
 }
 
-function debounceSearch() {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => {
-    _renderTabUI("home", false);
-    loadVideos(true);
-  }, 450);
-}
-
 function switchTab(tab, focusSearch=true, fromNav=false) {
   if (fromNav && tab === "home" && lastTab === "home" && document.getElementById("detailView").classList.contains("hidden")) {
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1265,6 +1371,7 @@ function _renderTabUI(tab, focusSearch=true) {
   lastTab = tab;
   tg.HapticFeedback.selectionChanged();
   closeAllModals();
+  if (tab !== "search") hideSearchSuggest();
   ["homeView", "topView", "historyView", "savedView", "profileView", "detailView"].forEach(id => document.getElementById(id).classList.add("hidden"));
   ["home", "history", "search", "saved", "profile"].forEach(n => {
     const el = document.getElementById("nav-" + n);
@@ -1355,6 +1462,7 @@ function renderSaved() {
 
 async function openVideo(id) {
   tg.HapticFeedback.impactOccurred("light");
+  hideSearchSuggest();
   const vid = await api(`/api/video/${id}`);
   CUR_VID = vid;
   recordHistory({
