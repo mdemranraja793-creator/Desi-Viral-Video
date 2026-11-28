@@ -188,6 +188,16 @@ def upsert_movie_part(parts: list, new_part: dict, sort_parts: bool = False) -> 
 
     return parts, action_label, replaced
 
+def build_publish_keyboard(vid_id: str, is_published: bool = False) -> InlineKeyboardMarkup:
+    if is_published:
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🟢 আপলোড সম্পন্ন", callback_data=f"finish_upload_silent:{vid_id}")
+        ]])
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🟢 এখনই পাবলিশ করুন", callback_data=f"finish_upload:{vid_id}")],
+        [InlineKeyboardButton(text="⏰ শিডিউল করুন (পরে পাবলিশ)", callback_data=f"schedule_upload:{vid_id}")]
+    ])
+
 async def log_live_activity(text: str):
     try:
         await activity_col.insert_one({"text": text[:120], "created_at": datetime.now(timezone.utc)})
@@ -1123,28 +1133,42 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
         current_state = await state.get_state()
         if current_state == UploadState.batch_parts.state:
             data = await state.get_data()
-            vid_id = ObjectId(data["target_vid_id"])
-            vid = await videos_col.find_one({"_id": vid_id})
-            ctype = vid.get("content_type", "video")
-            parts = list(vid.get("parts", []))
+            vid_id_str = data.get("target_vid_id")
+            if not vid_id_str or not ObjectId.is_valid(vid_id_str):
+                await state.clear()
+            else:
+                vid_id = ObjectId(vid_id_str)
+                vid = await videos_col.find_one({"_id": vid_id})
+                if not vid:
+                    await state.clear()
+                else:
+                    ctype = vid.get("content_type", "video")
+                    parts = list(vid.get("parts", []))
+                    is_pub = vid.get("is_published", False) is not False
+                    kb = build_publish_keyboard(vid_id_str, is_published=is_pub)
 
-            if ctype == "movie":
-                is_draft = not vid.get("is_published", False)
-                parts, action_lbl, replaced = upsert_movie_part(parts, part_data, sort_parts=is_draft)
-                await videos_col.update_one({"_id": vid_id}, {"$set": {"parts": parts}})
-                clear_feed_cache()
-                summary = " • ".join(p["title"] for p in parts)
-                note = "♻️ ডুপ্লিকেট কোয়ালিটি রিপ্লেস হয়েছে!" if replaced else "✅ যুক্ত হয়েছে!"
-                await message.reply(f"{note}\n🎬 <b>{action_lbl}</b>\n\nবর্তমান কোয়ালিটি লিস্ট:\n<b>{summary}</b>", parse_mode="HTML")
-                return
+                    if ctype == "movie":
+                        parts, action_lbl, replaced = upsert_movie_part(parts, part_data, sort_parts=(not is_pub))
+                        await videos_col.update_one({"_id": vid_id}, {"$set": {"parts": parts}})
+                        clear_feed_cache()
+                        summary = " • ".join(p["title"] for p in parts)
+                        note = "♻️ ডুপ্লিকেট কোয়ালিটি রিপ্লেস হয়েছে!" if replaced else "✅ যুক্ত হয়েছে!"
+                        await message.reply(
+                            f"{note}\n🎬 <b>{action_lbl}</b>\n\nবর্তমান কোয়ালিটি লিস্ট:\n<b>{summary}</b>",
+                            parse_mode="HTML", reply_markup=kb
+                        )
+                        return
 
-            next_num = max((p.get("part_num", 0) for p in parts), default=0) + 1
-            part_data["part_num"] = next_num
-            part_data["title"] = format_part_title(ctype, next_num, q_label, f_size)
-            await videos_col.update_one({"_id": vid_id}, {"$push": {"parts": part_data}})
-            clear_feed_cache()
-            await message.reply(f"✅ <b>{part_data['title']}</b> যুক্ত হয়েছে! আরও ফাইল পাঠান অথবা উপরের Publish/Schedule বাটনে চাপুন।", parse_mode="HTML")
-            return
+                    next_num = max((p.get("part_num", 0) for p in parts), default=0) + 1
+                    part_data["part_num"] = next_num
+                    part_data["title"] = format_part_title(ctype, next_num, q_label, f_size)
+                    await videos_col.update_one({"_id": vid_id}, {"$push": {"parts": part_data}})
+                    clear_feed_cache()
+                    await message.reply(
+                        f"✅ <b>{part_data['title']}</b> যুক্ত হয়েছে! আরও ফাইল থাকলে পাঠান অথবা নিচের বাটনে চাপুন 👇",
+                        parse_mode="HTML", reply_markup=kb
+                    )
+                    return
 
         if current_state in {
             UploadState.waiting_type.state,
@@ -1295,13 +1319,11 @@ async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num:
     }
     res = await videos_col.insert_one(doc)
     doc["_id"] = res.inserted_id
-    await state.update_data(target_vid_id=str(res.inserted_id), pending_parts=[])
+    vid_id = str(res.inserted_id)
+    await state.update_data(target_vid_id=vid_id, pending_parts=[])
     await state.set_state(UploadState.batch_parts)
 
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🟢 এখনই পাবলিশ করুন", callback_data="finish_upload")],
-        [InlineKeyboardButton(text="⏰ শিডিউল করুন (পরে পাবলিশ)", callback_data="schedule_upload")]
-    ])
+    kb = build_publish_keyboard(vid_id, is_published=False)
     parts_preview = " • ".join(p["title"] for p in final_parts)
     extra_hint = "আরও কোয়ালিটি (480p/720p/1080p) থাকলে পাঠান" if ctype == "movie" else ("আরও এপিসোড থাকলে পাঠান" if ctype == "series" else "আরও পার্ট থাকলে পাঠান")
     msg_txt = (
@@ -1353,9 +1375,15 @@ async def handle_ep_start_num(message: types.Message, state: FSMContext):
         return
     await create_video_and_enter_batch(message, state, start_num=int(raw), edit_mode=False)
 
-@dp.callback_query(F.data == "schedule_upload")
+@dp.callback_query(F.data.startswith("schedule_upload"))
 async def cb_schedule_upload(call: types.CallbackQuery, state: FSMContext):
-    await state.update_data(sched_date=None)
+    data = await state.get_data()
+    vid_id = call.data.split(":", 1)[1] if ":" in call.data else data.get("target_vid_id")
+    if not vid_id or not ObjectId.is_valid(vid_id):
+        await call.answer("⚠️ ভিডিওটি পাওয়া যায়নি! /admin প্যানেল থেকে Publish দিন।", show_alert=True)
+        return
+
+    await state.update_data(target_vid_id=vid_id, sched_date=None)
     await state.set_state(UploadState.waiting_schedule_day)
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [
@@ -1381,7 +1409,7 @@ async def cb_schedule_upload(call: types.CallbackQuery, state: FSMContext):
             InlineKeyboardButton(text="📅 ৭ দিন পর", callback_data="sched_day_7")
         ],
         [InlineKeyboardButton(text="✍️ ম্যানুয়াল সময় লিখুন", callback_data="sched_manual")],
-        [InlineKeyboardButton(text="🟢 এখনই পাবলিশ করুন", callback_data="finish_upload")]
+        [InlineKeyboardButton(text="🟢 এখনই পাবলিশ করুন", callback_data=f"finish_upload:{vid_id}")]
     ])
     await call.message.edit_text(
         "⏰ <b>কখন পাবলিশ করতে চান?</b>\n\n"
@@ -1390,8 +1418,10 @@ async def cb_schedule_upload(call: types.CallbackQuery, state: FSMContext):
         "• অথবা <b>✍️ ম্যানুয়াল সময় লিখুন</b> বাটনে চাপুন (বা সরাসরি লিখে পাঠান)",
         parse_mode="HTML", reply_markup=kb
     )
+    await call.answer()
 
-def build_ampm_time_keyboard() -> InlineKeyboardMarkup:
+def build_ampm_time_keyboard(vid_id: str = "") -> InlineKeyboardMarkup:
+    back_cb = f"schedule_upload:{vid_id}" if vid_id else "schedule_upload"
     return InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text="🌅 9:00 AM", callback_data="sched_tm_9:00 AM"),
@@ -1408,16 +1438,18 @@ def build_ampm_time_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="🌙 12:00 AM", callback_data="sched_tm_12:00 AM")
         ],
         [InlineKeyboardButton(text="✍️ ম্যানুয়াল সময় লিখুন", callback_data="sched_manual")],
-        [InlineKeyboardButton(text="← দিন পরিবর্তন করুন", callback_data="schedule_upload")]
+        [InlineKeyboardButton(text="← দিন পরিবর্তন করুন", callback_data=back_cb)]
     ])
 
 @dp.callback_query(F.data == "sched_manual")
 async def cb_sched_manual(call: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     sched_date = data.get("sched_date")
+    vid_id = data.get("target_vid_id", "")
+    back_cb = f"schedule_upload:{vid_id}" if vid_id else "schedule_upload"
     date_info = f"📆 সিলেক্টেড দিন: <b>{date.fromisoformat(sched_date).strftime('%d %b %Y')}</b>\n\n" if sched_date else ""
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="← ফিরে যান", callback_data="schedule_upload")]
+        [InlineKeyboardButton(text="← ফিরে যান", callback_data=back_cb)]
     ])
     await call.message.edit_text(
         f"{date_info}✍️ <b>আপনার মনমতো সময় নিচে মেসেজ বক্সে লিখে সেন্ড করুন:</b>\n\n"
@@ -1433,7 +1465,12 @@ async def finalize_video_schedule(target_msg, state: FSMContext, dt_bd: datetime
     data = await state.get_data()
     vid_id = data.get("target_vid_id")
     await state.clear()
-    if not vid_id:
+    if not vid_id or not ObjectId.is_valid(vid_id):
+        err_txt = "⚠️ ভিডিও ID পাওয়া যায়নি (সার্ভার রিস্টার্ট হতে পারে)। অনুগ্রহ করে /admin প্যানেল থেকে চেক করুন।"
+        try:
+            await target_msg.edit_text(err_txt)
+        except Exception:
+            await target_msg.reply(err_txt)
         return
     dt_utc = dt_bd.astimezone(timezone.utc)
     await videos_col.update_one(
@@ -1466,14 +1503,17 @@ async def cb_sched_day(call: types.CallbackQuery, state: FSMContext):
     target_date = bd_now().date() + timedelta(days=days)
     await state.update_data(sched_date=target_date.isoformat())
     await state.set_state(UploadState.waiting_schedule_time)
+    data = await state.get_data()
+    vid_id = data.get("target_vid_id", "")
     day_label = "আজ" if days == 0 else ("আগামীকাল" if days == 1 else f"{days} দিন পর")
     await call.message.edit_text(
         f"📆 সিলেক্টেড দিন: <b>{day_label} ({target_date.strftime('%d %b %Y')})</b>\n\n"
         f"⏰ <b>এখন কয়টা বাজে পাবলিশ হবে?</b>\n"
         f"নিচের বাটনে চাপুন অথবা সরাসরি আপনার মনমতো টাইম লিখে পাঠান—\n"
         f"যেমন: <code>9:15 AM</code>, <code>10:45 PM</code>, <code>22:30</code> অথবা <code>রাত ১০:২০</code>",
-        parse_mode="HTML", reply_markup=build_ampm_time_keyboard()
+        parse_mode="HTML", reply_markup=build_ampm_time_keyboard(vid_id)
     )
+    await call.answer()
 
 @dp.callback_query(F.data.startswith("sched_tm_"))
 async def cb_sched_time_btn(call: types.CallbackQuery, state: FSMContext):
@@ -1523,7 +1563,7 @@ async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
     vid_id = call.data.replace("selvid_", "")
     data = await state.get_data()
     pending = data.get("pending_parts") or ([data["first_part"]] if data.get("first_part") else [])
-    vid = await videos_col.find_one({"_id": ObjectId(vid_id)})
+    vid = await videos_col.find_one({"_id": ObjectId(vid_id)}) if ObjectId.is_valid(vid_id) else None
     if not vid or not pending:
         await state.clear()
         await call.answer("ভিডিও পাওয়া যায়নি!", show_alert=True)
@@ -1532,11 +1572,11 @@ async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
     ctype = vid.get("content_type", "video")
     parts = list(vid.get("parts", []))
     added_labels = []
+    is_pub = vid.get("is_published", False) is not False
 
     if ctype == "movie":
-        is_draft = not vid.get("is_published", False)
         for p in pending:
-            parts, action_lbl, _ = upsert_movie_part(parts, p, sort_parts=is_draft)
+            parts, action_lbl, _ = upsert_movie_part(parts, p, sort_parts=(not is_pub))
             added_labels.append(action_lbl)
         await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$set": {"parts": parts}})
     else:
@@ -1555,30 +1595,52 @@ async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
     await state.update_data(target_vid_id=vid_id, pending_parts=[])
     await state.set_state(UploadState.batch_parts)
 
-    kb = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="🟢 আপলোড সম্পন্ন", callback_data="finish_upload_silent")
-    ]])
+    kb = build_publish_keyboard(vid_id, is_published=is_pub)
     await call.message.edit_text(
         f"✅ <b>{vid['title']}</b>-এ <b>{', '.join(added_labels)}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটনে চাপুন:",
         parse_mode="HTML", reply_markup=kb
     )
 
-@dp.callback_query(F.data.in_(["finish_upload", "finish_upload_silent"]))
+@dp.callback_query(F.data.startswith("finish_upload"))
 async def cb_finish_upload(call: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
-    vid_id = data.get("target_vid_id")
+    if ":" in call.data:
+        action, vid_id = call.data.split(":", 1)
+    else:
+        action, vid_id = call.data, data.get("target_vid_id")
+
     await state.clear()
-    if call.data == "finish_upload" and vid_id:
+
+    if action == "finish_upload":
+        if not vid_id or not ObjectId.is_valid(vid_id):
+            await call.answer("⚠️ ভিডিও ID পাওয়া যায়নি! /admin প্যানেল থেকে Publish দিন।", show_alert=True)
+            return
         now = datetime.now(timezone.utc)
-        await videos_col.update_one(
+        upd = await videos_col.update_one(
             {"_id": ObjectId(vid_id)},
             {"$set": {"is_published": True, "created_at": now, "last_viewed_at": now}, "$unset": {"publish_at": ""}}
         )
+        if upd.matched_count == 0:
+            await call.answer("⚠️ ভিডিওটি ডাটাবেজে পাওয়া যায়নি!", show_alert=True)
+            return
         clear_feed_cache()
         vid = await videos_col.find_one({"_id": ObjectId(vid_id)})
         if vid:
-            await send_channel_notification(vid)
-    await call.message.edit_text("🎉 সম্পন্ন হয়েছে! কনটেন্ট এবং নোটিফিকেশন লাইভ হয়ে গেছে।")
+            try:
+                await send_channel_notification(vid)
+            except Exception as e:
+                print("Notification Error on finish_upload:", e)
+        await call.answer("✅ পাবলিশ সম্পন্ন!")
+        try:
+            await call.message.edit_text("🎉 সম্পন্ন হয়েছে! কনটেন্ট এখন অ্যাপে এবং নোটিফিকেশন চ্যানেলে লাইভ হয়ে গেছে।")
+        except Exception:
+            pass
+    else:
+        await call.answer("✅ আপলোড সম্পন্ন!")
+        try:
+            await call.message.edit_text("🎉 আপলোড সম্পন্ন হয়েছে! নতুন ফাইল যুক্ত হয়ে গেছে।")
+        except Exception:
+            pass
 
 async def _delete_after_delay(chat_id: int, message_id: int, delay: int = 10):
     await asyncio.sleep(delay)
