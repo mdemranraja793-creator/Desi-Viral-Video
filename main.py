@@ -104,7 +104,31 @@ def get_cfg_categories(cfg: dict) -> list:
     return DEFAULT_CATEGORIES
 
 def detect_video_quality(file_name: str, caption: str, width: int, height: int) -> tuple:
-    # ১) ভিডিওর আসল Width × Height দিয়ে কোয়ালিটি নির্ণয় (সবচেয়ে নির্ভুল)
+    patterns = [
+        (r"(?:^|[^a-z0-9])(2160p|4k|uhd)(?:[^a-z0-9]|$)", "4K", 2160),
+        (r"(?:^|[^a-z0-9])(1440p|2k)(?:[^a-z0-9]|$)", "1440p", 1440),
+        (r"(?:^|[^a-z0-9])(1080p|fhd)(?:[^a-z0-9]|$)", "1080p", 1080),
+        (r"(?:^|[^a-z0-9])720p(?:[^a-z0-9]|$)", "720p", 720),
+        (r"(?:^|[^a-z0-9])480p(?:[^a-z0-9]|$)", "480p", 480),
+        (r"(?:^|[^a-z0-9])360p(?:[^a-z0-9]|$)", "360p", 360),
+        (r"(?:^|[^a-z0-9])240p(?:[^a-z0-9]|$)", "240p", 240),
+    ]
+
+    # ১) ক্যাপশনে লেখা কোয়ালিটিকে সর্বোচ্চ অগ্রাধিকার
+    cap = (caption or "").lower()
+    if cap:
+        for pat, lbl, rnk in patterns:
+            if re.search(pat, cap):
+                return (lbl, rnk)
+
+    # ২) ক্যাপশনে না থাকলে ফাইলের নাম থেকে কোয়ালিটি চেক
+    fn = (file_name or "").lower()
+    if fn:
+        for pat, lbl, rnk in patterns:
+            if re.search(pat, fn):
+                return (lbl, rnk)
+
+    # ৩) উভয় জায়গায় না থাকলে ভিডিওর Width × Height থেকে অটো ডিটেক্ট
     if width > 0 or height > 0:
         if height >= 1800 or width >= 3400:
             return ("4K", 2160)
@@ -120,33 +144,6 @@ def detect_video_quality(file_name: str, caption: str, width: int, height: int) 
             return ("360p", 360)
         return ("240p", 240)
 
-    # ২) Document ফাইল হলে শুধু file_name থেকে স্পষ্ট রেজোলিউশন ট্যাগ চেক
-    fn = (file_name or "").lower()
-    patterns = [
-        (r"(?:^|[^a-z0-9])(2160p|4k)(?:[^a-z0-9]|$)", "4K", 2160),
-        (r"(?:^|[^a-z0-9])(1440p|2k)(?:[^a-z0-9]|$)", "1440p", 1440),
-        (r"(?:^|[^a-z0-9])(1080p|fhd)(?:[^a-z0-9]|$)", "1080p", 1080),
-        (r"(?:^|[^a-z0-9])720p(?:[^a-z0-9]|$)", "720p", 720),
-        (r"(?:^|[^a-z0-9])480p(?:[^a-z0-9]|$)", "480p", 480),
-        (r"(?:^|[^a-z0-9])360p(?:[^a-z0-9]|$)", "360p", 360),
-        (r"(?:^|[^a-z0-9])240p(?:[^a-z0-9]|$)", "240p", 240),
-    ]
-    for pat, lbl, rnk in patterns:
-        if re.search(pat, fn):
-            return (lbl, rnk)
-
-    # ৩) file_name-এ না থাকলে caption-এ একক কোনো রেজোলিউশন ট্যাগ আছে কি না চেক
-    cap = (caption or "").lower()
-    found = re.findall(r"(?:^|[^a-z0-9])(2160p|1440p|1080p|720p|480p|360p|240p)(?:[^a-z0-9]|$)", cap)
-    uniq = list(dict.fromkeys(found))
-    if len(uniq) == 1:
-        rank_map = {
-            "2160p": ("4K", 2160), "1440p": ("1440p", 1440),
-            "1080p": ("1080p", 1080), "720p": ("720p", 720),
-            "480p": ("480p", 480), "360p": ("360p", 360), "240p": ("240p", 240)
-        }
-        return rank_map[uniq[0]]
-
     return ("", 0)
 
 def format_part_title(content_type: str, part_num: int, quality: str, file_size: float) -> str:
@@ -157,6 +154,39 @@ def format_part_title(content_type: str, part_num: int, quality: str, file_size:
     if content_type == "series":
         return f"Episode {part_num:02d}"
     return f"Part {part_num:02d}"
+
+def upsert_movie_part(parts: list, new_part: dict, sort_parts: bool = False) -> tuple:
+    parts = [dict(p) for p in parts]
+    q = (new_part.get("quality") or "").strip().lower()
+    replaced = False
+
+    if q:
+        for i, existing in enumerate(parts):
+            if (existing.get("quality") or "").strip().lower() == q:
+                p_num = existing.get("part_num", i + 1)
+                updated = dict(new_part)
+                updated["part_num"] = p_num
+                updated["title"] = format_part_title("movie", p_num, new_part.get("quality", ""), new_part.get("file_size", 0))
+                parts[i] = updated
+                replaced = True
+                action_label = f"{updated['title']} (আপডেট)"
+                break
+
+    if not replaced:
+        next_num = max((p.get("part_num", 0) for p in parts), default=0) + 1
+        added = dict(new_part)
+        added["part_num"] = next_num
+        added["title"] = format_part_title("movie", next_num, new_part.get("quality", ""), new_part.get("file_size", 0))
+        parts.append(added)
+        action_label = added["title"]
+
+    if sort_parts:
+        parts.sort(key=lambda p: (0 if p.get("quality_rank") else 1, p.get("quality_rank") or 0, p.get("file_size") or 0))
+        for idx, p in enumerate(parts, start=1):
+            p["part_num"] = idx
+            p["title"] = format_part_title("movie", idx, p.get("quality", ""), p.get("file_size", 0))
+
+    return parts, action_label, replaced
 
 async def log_live_activity(text: str):
     try:
@@ -605,6 +635,7 @@ class UploadState(StatesGroup):
     waiting_category = State()
     waiting_thumb = State()
     waiting_title = State()
+    waiting_ep_start = State()
     waiting_existing_select = State()
     batch_parts = State()
     waiting_schedule_day = State()
@@ -701,7 +732,13 @@ async def send_channel_notification(video_doc: dict):
         quals = list(dict.fromkeys(p.get("quality") for p in parts if p.get("quality")))
         info_line = f"🎞️ <b>Quality:</b> {' • '.join(quals) if quals else f'{parts_count:02d} Files'}\n"
     elif ctype == "series":
-        info_line = f"📺 <b>Total Episodes:</b> {parts_count:02d}\n"
+        if parts and parts[0].get("part_num", 1) > 1:
+            first_ep = parts[0]["part_num"]
+            last_ep = parts[-1]["part_num"]
+            ep_range = f"{first_ep:02d}" if first_ep == last_ep else f"{first_ep:02d} - {last_ep:02d}"
+            info_line = f"📺 <b>Episodes:</b> {ep_range} ({parts_count:02d} টি)\n"
+        else:
+            info_line = f"📺 <b>Total Episodes:</b> {parts_count:02d}\n"
     else:
         info_line = f"🎞️ <b>Total Parts:</b> {parts_count:02d}\n"
 
@@ -810,16 +847,19 @@ async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
 
     del_hours = cfg.get("auto_delete_hours", 6)
     warn_txt = f"\n\n⚠️ <i>সতর্কতা: এই ভিডিওটি আগামী {del_hours} ঘণ্টা পর অটোমেটিক ডিলিট হয়ে যাবে। তার আগেই দেখে নিন!</i>" if del_hours > 0 else ""
-    total_parts = len(vid.get("parts", []))
+    parts_list = vid.get("parts", [])
     ctype = vid.get("content_type", "video")
     dm_btns = [[InlineKeyboardButton(text="🟢 আরও ভিডিও দেখুন", web_app=WebAppInfo(url=MINI_APP_URL))]]
-    if part["part_num"] < total_parts:
+
+    cur_idx = next((i for i, p in enumerate(parts_list) if p.get("part_num") == part["part_num"]), -1)
+    if cur_idx != -1 and cur_idx + 1 < len(parts_list):
+        next_p = parts_list[cur_idx + 1]
         if ctype == "series":
-            next_lbl = f"🟡 পরের এপিসোড (Episode {part['part_num'] + 1:02d})"
+            next_lbl = f"🟡 পরের এপিসোড ({next_p['title']})"
         elif ctype == "movie":
             next_lbl = "🟡 অন্য কোয়ালিটি দেখুন"
         else:
-            next_lbl = f"🟡 পরের পার্ট (Part {part['part_num'] + 1:02d})"
+            next_lbl = f"🟡 পরের পার্ট ({next_p['title']})"
         dm_btns.append([InlineKeyboardButton(text=next_lbl, web_app=WebAppInfo(url=f"{MINI_APP_URL}?vid={vid_id}"))])
     kb = InlineKeyboardMarkup(inline_keyboard=dm_btns)
     cap = f"🎬 <b>{vid['title']}</b>\n🎞️ <b>{part['title']}</b>{warn_txt}"
@@ -1088,19 +1128,17 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
             ctype = vid.get("content_type", "video")
             parts = list(vid.get("parts", []))
 
-            if ctype == "movie" and not vid.get("is_published", False):
-                parts.append(part_data)
-                parts.sort(key=lambda p: (0 if p.get("quality_rank") else 1, p.get("quality_rank") or 0, p.get("file_size") or 0))
-                for idx, p in enumerate(parts, start=1):
-                    p["part_num"] = idx
-                    p["title"] = format_part_title("movie", idx, p.get("quality", ""), p.get("file_size", 0))
+            if ctype == "movie":
+                is_draft = not vid.get("is_published", False)
+                parts, action_lbl, replaced = upsert_movie_part(parts, part_data, sort_parts=is_draft)
                 await videos_col.update_one({"_id": vid_id}, {"$set": {"parts": parts}})
                 clear_feed_cache()
                 summary = " • ".join(p["title"] for p in parts)
-                await message.reply(f"✅ যুক্ত হয়েছে! বর্তমান কোয়ালিটি লিস্ট:\n🎬 <b>{summary}</b>\n\nআরও কোয়ালিটি পাঠান অথবা উপরের Publish/Schedule বাটনে চাপুন।", parse_mode="HTML")
+                note = "♻️ ডুপ্লিকেট কোয়ালিটি রিপ্লেস হয়েছে!" if replaced else "✅ যুক্ত হয়েছে!"
+                await message.reply(f"{note}\n🎬 <b>{action_lbl}</b>\n\nবর্তমান কোয়ালিটি লিস্ট:\n<b>{summary}</b>", parse_mode="HTML")
                 return
 
-            next_num = len(parts) + 1
+            next_num = max((p.get("part_num", 0) for p in parts), default=0) + 1
             part_data["part_num"] = next_num
             part_data["title"] = format_part_title(ctype, next_num, q_label, f_size)
             await videos_col.update_one({"_id": vid_id}, {"$push": {"parts": part_data}})
@@ -1108,7 +1146,13 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
             await message.reply(f"✅ <b>{part_data['title']}</b> যুক্ত হয়েছে! আরও ফাইল পাঠান অথবা উপরের Publish/Schedule বাটনে চাপুন।", parse_mode="HTML")
             return
 
-        if current_state == UploadState.waiting_type.state:
+        if current_state in {
+            UploadState.waiting_type.state,
+            UploadState.waiting_category.state,
+            UploadState.waiting_thumb.state,
+            UploadState.waiting_title.state,
+            UploadState.waiting_ep_start.state,
+        }:
             data = await state.get_data()
             pending = data.get("pending_parts", [])
             pending.append(part_data)
@@ -1203,21 +1247,29 @@ async def handle_thumb(message: types.Message, state: FSMContext):
     status_txt = "✅ Thumbnail সেভ ও ব্যাকআপ হয়েছে!" if thumb_url else "⚠️ ImgBB সাময়িক ব্যস্ত ছিল (তবে ব্যাকআপ সেভ হয়েছে—পরে 🔄 রিলোড করতে পারবেন)!"
     await wait_msg.edit_text(f"{status_txt}\n\n✍️ এখন মুভি/ভিডিওটির <b>Title</b> লিখুন (ইংলিশে):", parse_mode="HTML")
 
-@dp.message(UploadState.waiting_title, F.text)
-async def handle_title(message: types.Message, state: FSMContext):
+async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num: int = 1, edit_mode: bool = False):
     data = await state.get_data()
     ctype = data.get("content_type", "video")
+    title = data.get("video_title", "Untitled")
     pending = data.get("pending_parts") or ([data["first_part"]] if data.get("first_part") else [])
     if not pending:
         await state.clear()
-        await message.reply("⚠️ কোনো ভিডিও ফাইল পাওয়া যায়নি। অনুগ্রহ করে আবার ভিডিও পাঠান।")
+        txt = "⚠️ কোনো ভিডিও ফাইল পাওয়া যায়নি। অনুগ্রহ করে আবার ভিডিও পাঠান।"
+        await (target_msg.edit_text(txt) if edit_mode else target_msg.reply(txt))
         return
 
     if ctype == "movie":
-        pending.sort(key=lambda p: (0 if p.get("quality_rank") else 1, p.get("quality_rank") or 0, p.get("file_size") or 0))
-    for idx, p in enumerate(pending, start=1):
-        p["part_num"] = idx
-        p["title"] = format_part_title(ctype, idx, p.get("quality", ""), p.get("file_size", 0))
+        final_parts = []
+        for p in pending:
+            final_parts, _, _ = upsert_movie_part(final_parts, p, sort_parts=True)
+    else:
+        final_parts = []
+        for idx, p in enumerate(pending):
+            ep_num = start_num + idx
+            item = dict(p)
+            item["part_num"] = ep_num
+            item["title"] = format_part_title(ctype, ep_num, item.get("quality", ""), item.get("file_size", 0))
+            final_parts.append(item)
 
     now = datetime.now(timezone.utc)
     last_v = await videos_col.find_one({"serial_num": {"$exists": True}}, sort=[("serial_num", -1)])
@@ -1225,7 +1277,7 @@ async def handle_title(message: types.Message, state: FSMContext):
 
     doc = {
         "serial_num": next_serial,
-        "title": message.text.strip(),
+        "title": title,
         "content_type": ctype,
         "category": data.get("category", ""),
         "category_name": data.get("category_name", ""),
@@ -1233,7 +1285,7 @@ async def handle_title(message: types.Message, state: FSMContext):
         "thumbnail": data.get("thumbnail", ""),
         "thumb_file_id": data.get("thumb_file_id", ""),
         "thumb_msg_id": data.get("thumb_msg_id"),
-        "parts": pending,
+        "parts": final_parts,
         "protect_content": False,
         "is_published": False,
         "views": 0,
@@ -1250,14 +1302,56 @@ async def handle_title(message: types.Message, state: FSMContext):
         [InlineKeyboardButton(text="🟢 এখনই পাবলিশ করুন", callback_data="finish_upload")],
         [InlineKeyboardButton(text="⏰ শিডিউল করুন (পরে পাবলিশ)", callback_data="schedule_upload")]
     ])
-    parts_preview = " • ".join(p["title"] for p in pending)
+    parts_preview = " • ".join(p["title"] for p in final_parts)
     extra_hint = "আরও কোয়ালিটি (480p/720p/1080p) থাকলে পাঠান" if ctype == "movie" else ("আরও এপিসোড থাকলে পাঠান" if ctype == "series" else "আরও পার্ট থাকলে পাঠান")
-    await message.reply(
+    msg_txt = (
         f"✅ <b>#{next_serial:02d} {doc['title']}</b> সেভ হয়েছে!\n"
         f"🎞️ <b>যুক্ত হয়েছে:</b> {parts_preview}\n\n"
-        f"{extra_hint}, শেষ হলে নিচের বাটন থেকে <b>এখনই পাবলিশ</b> অথবা <b>⏰ শিডিউল</b> করুন 👇",
-        parse_mode="HTML", reply_markup=kb
+        f"{extra_hint}, শেষ হলে নিচের বাটন থেকে <b>এখনই পাবলিশ</b> অথবা <b>⏰ শিডিউল</b> করুন 👇"
     )
+    if edit_mode:
+        await target_msg.edit_text(msg_txt, parse_mode="HTML", reply_markup=kb)
+    else:
+        await target_msg.reply(msg_txt, parse_mode="HTML", reply_markup=kb)
+
+@dp.message(UploadState.waiting_title, F.text)
+async def handle_title(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    ctype = data.get("content_type", "video")
+    await state.update_data(video_title=message.text.strip())
+
+    if ctype == "series":
+        await state.set_state(UploadState.waiting_ep_start)
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="1️⃣ Episode 01 থেকে শুরু", callback_data="ep_start_1")]
+        ])
+        await message.reply(
+            "🔢 <b>এপিসোড কত নম্বর থেকে শুরু হবে?</b>\n\n"
+            "আপনি যে সংখ্যাটি লিখবেন ঠিক সেই নম্বর থেকে সিরিয়াল শুরু হবে:\n"
+            "• <code>1</code> লিখলে → Episode 01, 02, 03...\n"
+            "• <code>101</code> লিখলে → Episode 101, 102, 103...\n\n"
+            "সংখ্যা লিখে পাঠান অথবা নিচের বাটনে চাপুন 👇",
+            parse_mode="HTML", reply_markup=kb
+        )
+        return
+
+    await create_video_and_enter_batch(message, state, start_num=1, edit_mode=False)
+
+@dp.callback_query(UploadState.waiting_ep_start, F.data == "ep_start_1")
+async def cb_ep_start_one(call: types.CallbackQuery, state: FSMContext):
+    await create_video_and_enter_batch(call.message, state, start_num=1, edit_mode=True)
+    await call.answer("✅ Episode 01 থেকে শুরু হয়েছে!")
+
+@dp.message(UploadState.waiting_ep_start, F.text)
+async def handle_ep_start_num(message: types.Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    bn_map = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+    raw = (message.text or "").translate(bn_map).strip()
+    if not raw.isdigit() or int(raw) < 1 or int(raw) > 99999:
+        await message.reply("⚠️ অনুগ্রহ করে ১ বা তার বেশি একটি সঠিক সংখ্যা লিখুন (যেমন: <code>1</code> বা <code>101</code>)!", parse_mode="HTML")
+        return
+    await create_video_and_enter_batch(message, state, start_num=int(raw), edit_mode=False)
 
 @dp.callback_query(F.data == "schedule_upload")
 async def cb_schedule_upload(call: types.CallbackQuery, state: FSMContext):
@@ -1436,14 +1530,27 @@ async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
         return
 
     ctype = vid.get("content_type", "video")
-    next_num = len(vid.get("parts", [])) + 1
+    parts = list(vid.get("parts", []))
     added_labels = []
-    for p in pending:
-        p["part_num"] = next_num
-        p["title"] = format_part_title(ctype, next_num, p.get("quality", ""), p.get("file_size", 0))
-        added_labels.append(p["title"])
-        next_num += 1
-    await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$push": {"parts": {"$each": pending}}})
+
+    if ctype == "movie":
+        is_draft = not vid.get("is_published", False)
+        for p in pending:
+            parts, action_lbl, _ = upsert_movie_part(parts, p, sort_parts=is_draft)
+            added_labels.append(action_lbl)
+        await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$set": {"parts": parts}})
+    else:
+        next_num = max((p.get("part_num", 0) for p in parts), default=0) + 1
+        new_items = []
+        for p in pending:
+            item = dict(p)
+            item["part_num"] = next_num
+            item["title"] = format_part_title(ctype, next_num, item.get("quality", ""), item.get("file_size", 0))
+            added_labels.append(item["title"])
+            new_items.append(item)
+            next_num += 1
+        await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$push": {"parts": {"$each": new_items}}})
+
     clear_feed_cache()
     await state.update_data(target_vid_id=vid_id, pending_parts=[])
     await state.set_state(UploadState.batch_parts)
@@ -1943,16 +2050,21 @@ async def api_video_detail(vid_id: str, x_init_data: str = Header("")):
     unlocked_parts = {u["part_num"] for u in user_unlocks}
     all_unlocked = 0 in unlocked_parts
     ctype = vid.get("content_type", "video")
-    parts = [
-        {
+    parts = []
+    seen_qualities = set()
+    for p in vid.get("parts", []):
+        q_val = (p.get("quality") or "").strip().lower()
+        if ctype == "movie" and q_val:
+            if q_val in seen_qualities:
+                continue
+            seen_qualities.add(q_val)
+        parts.append({
             "part_num": p["part_num"],
             "title": p["title"],
             "quality": p.get("quality", ""),
             "size": p.get("file_size", 0),
             "unlocked": all_unlocked or (p["part_num"] in unlocked_parts)
-        }
-        for p in vid.get("parts", [])
-    ]
+        })
     return {
         "id": str(vid["_id"]), "serial_num": vid.get("serial_num", 0),
         "title": vid["title"], "thumbnail": vid.get("thumbnail", ""),
