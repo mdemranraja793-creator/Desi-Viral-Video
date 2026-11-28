@@ -1,4 +1,4 @@
-import os, io, re, html, time, hmac, hashlib, json, random, asyncio, urllib.parse, base64, ipaddress
+import os, io, re, html, time, hmac, hashlib, json, random, asyncio, urllib.parse, base64, ipaddress, fcntl
 from datetime import datetime, timedelta, timezone, date
 from contextlib import asynccontextmanager
 
@@ -13,7 +13,7 @@ from aiogram import Bot, Dispatcher, F, types
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.base import BaseStorage, StorageKey
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, BufferedInputFile
 from aiogram.exceptions import TelegramForbiddenError
 
@@ -58,8 +58,58 @@ COUNTRY_FLAGS = {
     "BH": "🇧🇭", "MV": "🇲🇻", "NP": "🇳🇵"
 }
 
+class MongoStorage(BaseStorage):
+    def __init__(self, col):
+        self.col = col
+
+    @staticmethod
+    def _k(key: StorageKey) -> str:
+        return f"{key.bot_id}:{key.chat_id}:{key.user_id}:{key.thread_id or ''}:{key.business_connection_id or ''}:{key.destiny}"
+
+    async def set_state(self, key: StorageKey, state=None) -> None:
+        s_val = state.state if isinstance(state, State) else state
+        await self.col.update_one(
+            {"_id": self._k(key)},
+            {"$set": {"state": s_val, "updated_at": datetime.now(timezone.utc)}},
+            upsert=True
+        )
+
+    async def get_state(self, key: StorageKey):
+        doc = await self.col.find_one({"_id": self._k(key)}, {"state": 1})
+        return doc.get("state") if doc else None
+
+    async def set_data(self, key: StorageKey, data: dict) -> None:
+        await self.col.update_one(
+            {"_id": self._k(key)},
+            {"$set": {"data": dict(data), "updated_at": datetime.now(timezone.utc)}},
+            upsert=True
+        )
+
+    async def get_data(self, key: StorageKey) -> dict:
+        doc = await self.col.find_one({"_id": self._k(key)}, {"data": 1})
+        return dict(doc.get("data") or {}) if doc else {}
+
+    async def close(self) -> None:
+        pass
+
+fsm_col = users_col.database["fsm_states"]
 bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher(storage=MemoryStorage())
+dp = Dispatcher(storage=MongoStorage(fsm_col))
+BOT_LOCK_FP = None
+
+def try_acquire_bot_lock() -> bool:
+    global BOT_LOCK_FP
+    if BOT_LOCK_FP is not None:
+        return True
+    try:
+        fp = open("/tmp/videovault_bot_polling.lock", "w")
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fp.write(str(os.getpid()))
+        fp.flush()
+        BOT_LOCK_FP = fp
+        return True
+    except (BlockingIOError, OSError):
+        return False
 
 FEED_CACHE = {"data": None, "expires": 0}
 LEADERBOARD_CACHE = {"data": None, "expires": 0}
@@ -705,7 +755,9 @@ def process_image_bytes_to_webp(raw_bytes: bytes) -> bytes:
     return out.getvalue()
 
 async def upload_webp_to_imgbb(webp_bytes: bytes) -> str:
-    async with httpx.AsyncClient(timeout=30) as client:
+    if not IMGBB_API_KEY:
+        raise RuntimeError("IMGBB_API_KEY missing")
+    async with httpx.AsyncClient(timeout=12) as client:
         resp = await client.post(
             "https://api.imgbb.com/1/upload",
             data={"key": IMGBB_API_KEY},
@@ -720,7 +772,7 @@ async def process_and_upload_thumb(file_id: str) -> str:
     file = await bot.get_file(file_id)
     bio = io.BytesIO()
     await bot.download_file(file.file_path, bio)
-    webp_bytes = process_image_bytes_to_webp(bio.getvalue())
+    webp_bytes = await asyncio.to_thread(process_image_bytes_to_webp, bio.getvalue())
     return await upload_webp_to_imgbb(webp_bytes)
 
 # ---------------- HELPER: SEND NOTIFICATION CHANNEL POST ----------------
@@ -1102,7 +1154,14 @@ async def handle_admin_support_reply(message: types.Message, state: FSMContext):
         await message.reply(f"❌ পাঠানো যায়নি: {e}")
 
 # ---------------- ZERO-COMMAND ADMIN MOVIE/SERIES/VIDEO UPLOAD ----------------
-@dp.message(F.video | F.document)
+def is_video_message(m: types.Message) -> bool:
+    if m.video:
+        return True
+    if m.document and (m.document.mime_type or "").startswith("video/"):
+        return True
+    return False
+
+@dp.message(is_video_message)
 async def handle_admin_video(message: types.Message, state: FSMContext):
     if message.from_user.id not in ADMIN_IDS:
         try: await message.delete()
@@ -1110,9 +1169,6 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
         return
 
     media = message.video or message.document
-    if message.document and not (message.document.mime_type or "").startswith("video"):
-        return
-
     async with UPLOAD_LOCK:
         copied = await bot.copy_message(chat_id=STORAGE_CHANNEL_ID, from_chat_id=message.chat.id, message_id=message.message_id)
         f_size = round((media.file_size or 0) / (1024 * 1024), 2)
@@ -1223,6 +1279,7 @@ async def cb_up_new(call: types.CallbackQuery, state: FSMContext):
         await state.set_state(UploadState.waiting_thumb)
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🟡 Skip Thumbnail", callback_data="skip_thumb")]])
         await call.message.edit_text("🖼️ এখন <b>Thumbnail ছবি</b> পাঠান (16:9 HD হয়ে যাবে ও Storage Channel-এ ব্যাকআপ থাকবে):", parse_mode="HTML", reply_markup=kb)
+    await call.answer()
 
 @dp.callback_query(F.data.startswith("upcat_"))
 async def cb_up_category(call: types.CallbackQuery, state: FSMContext):
@@ -1240,36 +1297,70 @@ async def cb_up_category(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(UploadState.waiting_thumb)
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🟡 Skip Thumbnail", callback_data="skip_thumb")]])
     await call.message.edit_text("🖼️ এখন <b>Thumbnail ছবি</b> পাঠান (16:9 HD হয়ে যাবে ও Storage Channel-এ ব্যাকআপ থাকবে):", parse_mode="HTML", reply_markup=kb)
+    await call.answer()
 
 @dp.callback_query(F.data == "skip_thumb")
 async def cb_skip_thumb(call: types.CallbackQuery, state: FSMContext):
     await state.update_data(thumbnail="", thumb_file_id="", thumb_msg_id=None)
     await state.set_state(UploadState.waiting_title)
     await call.message.edit_text("✍️ এখন মুভি/ভিডিওটির <b>Title</b> লিখুন (ইংলিশে):", parse_mode="HTML")
+    await call.answer()
 
-@dp.message(UploadState.waiting_thumb, F.photo)
+@dp.message(UploadState.waiting_thumb, F.photo | F.document)
 async def handle_thumb(message: types.Message, state: FSMContext):
-    wait_msg = await message.reply("⏳ Thumbnail প্রসেসিং, Storage ব্যাকআপ ও ImgBB-তে আপলোড হচ্ছে...")
-    raw_file_id = message.photo[-1].file_id
+    if message.from_user.id not in ADMIN_IDS:
+        return
+
+    if message.photo:
+        raw_file_id = message.photo[-1].file_id
+        is_photo_msg = True
+    elif message.document and (message.document.mime_type or "").startswith("image/"):
+        raw_file_id = message.document.file_id
+        is_photo_msg = False
+    else:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🟡 Skip Thumbnail", callback_data="skip_thumb")]])
+        await message.reply("⚠️ এটি ছবির ফাইল নয়! অনুগ্রহ করে একটি ছবি পাঠান অথবা Skip চাপুন।", reply_markup=kb)
+        return
+
+    wait_msg = await message.reply("⏳ Thumbnail প্রসেসিং ও সেভ হচ্ছে...")
     try:
         thumb_url = await process_and_upload_thumb(raw_file_id)
-    except Exception:
+    except Exception as e:
+        print("Thumb upload err:", e)
         thumb_url = ""
+
     thumb_msg_id = None
     if STORAGE_CHANNEL_ID:
         try:
-            copied_thumb = await bot.copy_message(
-                chat_id=STORAGE_CHANNEL_ID,
-                from_chat_id=message.chat.id,
-                message_id=message.message_id
-            )
-            thumb_msg_id = copied_thumb.message_id
+            if is_photo_msg:
+                copied_thumb = await bot.copy_message(
+                    chat_id=STORAGE_CHANNEL_ID,
+                    from_chat_id=message.chat.id,
+                    message_id=message.message_id
+                )
+                thumb_msg_id = copied_thumb.message_id
+            else:
+                sent_p = await bot.send_photo(STORAGE_CHANNEL_ID, photo=raw_file_id)
+                raw_file_id = sent_p.photo[-1].file_id
+                thumb_msg_id = sent_p.message_id
         except Exception as e:
             print("Thumb backup copy error:", e)
+
     await state.update_data(thumbnail=thumb_url, thumb_file_id=raw_file_id, thumb_msg_id=thumb_msg_id)
     await state.set_state(UploadState.waiting_title)
     status_txt = "✅ Thumbnail সেভ ও ব্যাকআপ হয়েছে!" if thumb_url else "⚠️ ImgBB সাময়িক ব্যস্ত ছিল (তবে ব্যাকআপ সেভ হয়েছে—পরে 🔄 রিলোড করতে পারবেন)!"
-    await wait_msg.edit_text(f"{status_txt}\n\n✍️ এখন মুভি/ভিডিওটির <b>Title</b> লিখুন (ইংলিশে):", parse_mode="HTML")
+    next_txt = f"{status_txt}\n\n✍️ এখন মুভি/ভিডিওটির <b>Title</b> লিখুন (ইংলিশে):"
+    try:
+        await wait_msg.edit_text(next_txt, parse_mode="HTML")
+    except Exception:
+        await message.reply(next_txt, parse_mode="HTML")
+
+@dp.message(UploadState.waiting_thumb)
+async def handle_thumb_invalid(message: types.Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🟡 Skip Thumbnail", callback_data="skip_thumb")]])
+    await message.reply("🖼️ এখন অনুগ্রহ করে <b>Thumbnail ছবি</b> পাঠান অথবা <b>Skip Thumbnail</b> বাটনে চাপুন 👇", parse_mode="HTML", reply_markup=kb)
 
 async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num: int = 1, edit_mode: bool = False):
     data = await state.get_data()
@@ -1466,7 +1557,7 @@ async def finalize_video_schedule(target_msg, state: FSMContext, dt_bd: datetime
     vid_id = data.get("target_vid_id")
     await state.clear()
     if not vid_id or not ObjectId.is_valid(vid_id):
-        err_txt = "⚠️ ভিডিও ID পাওয়া যায়নি (সার্ভার রিস্টার্ট হতে পারে)। অনুগ্রহ করে /admin প্যানেল থেকে চেক করুন।"
+        err_txt = "⚠️ ভিডিও ID পাওয়া যায়নি। অনুগ্রহ করে /admin প্যানেল থেকে চেক করুন।"
         try:
             await target_msg.edit_text(err_txt)
         except Exception:
@@ -1557,6 +1648,7 @@ async def cb_up_old(call: types.CallbackQuery, state: FSMContext):
     btns = [[InlineKeyboardButton(text=f"🟡 {v['title'][:30]} ({len(v.get('parts', []))})", callback_data=f"selvid_{str(v['_id'])}")] for v in recent]
     await state.set_state(UploadState.waiting_existing_select)
     await call.message.edit_text("📂 কোন মুভি/সিরিজ/ভিডিওতে যোগ করবেন? সিলেক্ট করুন:", reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
+    await call.answer()
 
 @dp.callback_query(F.data.startswith("selvid_"))
 async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
@@ -1600,6 +1692,7 @@ async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
         f"✅ <b>{vid['title']}</b>-এ <b>{', '.join(added_labels)}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটনে চাপুন:",
         parse_mode="HTML", reply_markup=kb
     )
+    await call.answer()
 
 @dp.callback_query(F.data.startswith("finish_upload"))
 async def cb_finish_upload(call: types.CallbackQuery, state: FSMContext):
@@ -1788,17 +1881,35 @@ async def keep_alive_worker():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
-    poll_task = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
-    clean_task = asyncio.create_task(auto_delete_worker())
-    sched_task = asyncio.create_task(scheduled_publish_worker())
-    repost_task = asyncio.create_task(auto_repost_worker())
-    ping_task = asyncio.create_task(keep_alive_worker())
+    try:
+        await fsm_col.create_index("updated_at", expireAfterSeconds=604800)
+    except Exception:
+        pass
+
+    tasks = []
+    async def bot_supervisor():
+        while not try_acquire_bot_lock():
+            await asyncio.sleep(5)
+        print(f"Bot polling lock acquired by PID {os.getpid()}")
+        t_poll = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
+        t_clean = asyncio.create_task(auto_delete_worker())
+        t_sched = asyncio.create_task(scheduled_publish_worker())
+        t_repost = asyncio.create_task(auto_repost_worker())
+        t_ping = asyncio.create_task(keep_alive_worker())
+        tasks.extend([t_poll, t_clean, t_sched, t_repost, t_ping])
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    sup_task = asyncio.create_task(bot_supervisor())
     yield
-    poll_task.cancel()
-    clean_task.cancel()
-    sched_task.cancel()
-    repost_task.cancel()
-    ping_task.cancel()
+    sup_task.cancel()
+    for t in tasks:
+        t.cancel()
+    if BOT_LOCK_FP is not None:
+        try:
+            fcntl.flock(BOT_LOCK_FP.fileno(), fcntl.LOCK_UN)
+            BOT_LOCK_FP.close()
+        except Exception:
+            pass
     await bot.session.close()
 
 app = FastAPI(lifespan=lifespan)
@@ -2225,7 +2336,9 @@ async def api_get_direct_link(request: Request):
     links = cfg.get("direct_links", [])
     if not links:
         raise HTTPException(400, "No direct links configured")
-    AD_SESSIONS[tg_user["id"]] = time.time()
+    now_ts = time.time()
+    AD_SESSIONS[tg_user["id"]] = now_ts
+    await users_col.update_one({"user_id": tg_user["id"]}, {"$set": {"last_ad_start": now_ts}})
     return {"url": random.choice(links), "timer": cfg.get("ad_timer", 15)}
 
 @app.post("/api/unlock/complete")
@@ -2257,7 +2370,7 @@ async def api_unlock_complete(request: Request):
     if method == "ad_all":
         if ad_type == "direct":
             req_sec = cfg.get("ad_timer", 15)
-            started = AD_SESSIONS.get(uid, 0)
+            started = max(AD_SESSIONS.get(uid, 0), float((user or {}).get("last_ad_start") or 0))
             if (time.time() - started) < max(1, req_sec - 1):
                 raise HTTPException(400, f"⚠️ আপনি বিজ্ঞাপনটি {req_sec} সেকেন্ড দেখেননি!")
             AD_SESSIONS.pop(uid, None)
@@ -2300,7 +2413,7 @@ async def api_unlock_complete(request: Request):
     if not already and not is_vip and not free_hour["active"]:
         if method == "direct":
             req_sec = cfg.get("ad_timer", 15)
-            started = AD_SESSIONS.get(uid, 0)
+            started = max(AD_SESSIONS.get(uid, 0), float((user or {}).get("last_ad_start") or 0))
             if (time.time() - started) < max(1, req_sec - 1):
                 raise HTTPException(400, f"⚠️ আপনি বিজ্ঞাপনটি {req_sec} সেকেন্ড দেখেননি! পুনরায় চেষ্টা করুন।")
             AD_SESSIONS.pop(uid, None)
@@ -2829,7 +2942,7 @@ async def admin_update_thumb(vid_id: str, request: Request, x_admin_pass: str = 
     if not photo_b64 or "," not in photo_b64:
         raise HTTPException(400, "অনুগ্রহ করে একটি ছবি সিলেক্ট করুন!")
     raw_bytes = base64.b64decode(photo_b64.split(",", 1)[1])
-    webp_bytes = process_image_bytes_to_webp(raw_bytes)
+    webp_bytes = await asyncio.to_thread(process_image_bytes_to_webp, raw_bytes)
     try:
         new_url = await upload_webp_to_imgbb(webp_bytes)
     except Exception:
