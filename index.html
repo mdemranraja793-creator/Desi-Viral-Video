@@ -1047,7 +1047,7 @@ async function startTask(id, url) {
 
 function formatCardRightBadge(v) {
   if (v.content_type === "movie") {
-    const qList = (v.qualities || []).filter(Boolean);
+    const qList = [...new Set((v.qualities || []).filter(Boolean))];
     if (qList.length) return `🎬 ${qList.join(" • ")}`;
     return `🎬 ${v.parts_count} Files`;
   }
@@ -1486,6 +1486,17 @@ function _renderDetailUI() {
   document.getElementById("detailView").classList.remove("hidden");
   tg.BackButton.show();
 
+  if (CUR_VID && CUR_VID.content_type === "movie" && Array.isArray(CUR_VID.parts)) {
+    const seenQ = new Set();
+    CUR_VID.parts = CUR_VID.parts.filter(p => {
+      const qKey = String(p.quality || "").trim().toLowerCase();
+      if (!qKey) return true;
+      if (seenQ.has(qKey)) return false;
+      seenQ.add(qKey);
+      return true;
+    });
+  }
+
   document.getElementById("detThumb").src = CUR_VID.thumbnail || "https://via.placeholder.com/640x360";
   document.getElementById("detReloadThumbBtn").classList.toggle("hidden", !USER.is_admin);
   const sb = document.getElementById("detSerialBadge");
@@ -1549,17 +1560,31 @@ function _renderDetailUI() {
   if (!(CUR_VID.content_type === "movie" && CUR_VID.parts.length <= chunkSize)) {
     const tabPrefix = CUR_VID.content_type === "series" ? "Ep" : (CUR_VID.content_type === "movie" ? "Files" : "Parts");
     for (let i = 0; i < CUR_VID.parts.length; i += chunkSize) {
-      const start = i + 1, end = Math.min(i + chunkSize, CUR_VID.parts.length);
-      tabs.innerHTML += `<button onclick="renderParts(${i}, ${end})" class="px-3.5 py-1.5 rounded-xl bg-white/10 text-xs font-bold whitespace-nowrap">${tabPrefix} ${start}-${end}</button>`;
+      const end = Math.min(i + chunkSize, CUR_VID.parts.length);
+      const startNum = CUR_VID.parts[i]?.part_num ?? (i + 1);
+      const endNum = CUR_VID.parts[end - 1]?.part_num ?? end;
+      const rangeTxt = startNum === endNum ? `${startNum}` : `${startNum}-${endNum}`;
+      tabs.innerHTML += `<button onclick="renderParts(${i}, ${end})" class="px-3.5 py-1.5 rounded-xl bg-white/10 text-xs font-bold whitespace-nowrap">${tabPrefix} ${rangeTxt}</button>`;
     }
   }
   renderParts(0, Math.min(chunkSize, CUR_VID.parts.length));
 }
 
 function renderParts(start, end) {
-  const slice = CUR_VID.parts.slice(start, end);
+  let slice = CUR_VID.parts.slice(start, end);
   const isFreeNow = CONFIG.free_hour && CONFIG.free_hour.active;
   const ctype = CUR_VID.content_type || "video";
+
+  if (ctype === "movie") {
+    const seenQ = new Set();
+    slice = slice.filter(p => {
+      const qKey = String(p.quality || "").trim().toLowerCase();
+      if (!qKey) return true;
+      if (seenQ.has(qKey)) return false;
+      seenQ.add(qKey);
+      return true;
+    });
+  }
 
   document.getElementById("partsList").innerHTML = slice.map(p => {
     const unlocked = (p.unlocked || USER.is_vip || isFreeNow);
