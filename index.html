@@ -291,6 +291,9 @@
     <!-- Detail Page Banner / Native Ad Slot (Clean, No Box) -->
     <div id="detailAdWrap" class="hidden space-y-2"></div>
 
+    <!-- Multi-Season Tabs (For Multi-Season Web Series) -->
+    <div id="seasonTabs" class="hidden flex gap-2 overflow-x-auto no-scrollbar pt-1"></div>
+
     <div id="partTabs" class="flex gap-2 overflow-x-auto no-scrollbar pt-1"></div>
     <div id="partsList" class="space-y-2.5"></div>
   </main>
@@ -458,7 +461,7 @@
 const tg = window.Telegram.WebApp;
 tg.expand();
 const initData = tg.initData;
-let USER = {}, CONFIG = {}, CUR_VID = null, CUR_PART = null, page = 1, hasMore = true, isLoadingFeed = false, renderedFeedCount = 0, searchTimer = null, suggestTimer = null;
+let USER = {}, CONFIG = {}, CUR_VID = null, CUR_PART = null, CUR_SEASON = 0, CUR_FILTERED_PARTS = [], page = 1, hasMore = true, isLoadingFeed = false, renderedFeedCount = 0, searchTimer = null, suggestTimer = null;
 let ALL_TRENDING = [], ALL_VIDEOS_MAP = {}, AD_UNLOCK_MODE = "single";
 let adStartTime = 0, adRequiredSec = 15, adActive = false, shareActive = false, adTimerInterval = null, trendScrollInt = null, heroScrollInt = null;
 let lastTab = "home", supPhotoBase64 = "", chatPollInt = null, toastTimer = null, freeHourInt = null, liveActItems = [], liveActIdx = 0;
@@ -582,6 +585,8 @@ function recordHistory(vidObj, extra={}) {
     title: vidObj.title || prev.title || "",
     thumbnail: vidObj.thumbnail || cachedMeta.thumbnail || prev.thumbnail || "",
     content_type: vidObj.content_type || cachedMeta.content_type || prev.content_type || "video",
+    series_mode: vidObj.series_mode || cachedMeta.series_mode || prev.series_mode || "",
+    seasons_count: vidObj.seasons_count ?? cachedMeta.seasons_count ?? prev.seasons_count ?? 0,
     category_name: vidObj.category_name || cachedMeta.category_name || prev.category_name || "",
     qualities: vidObj.qualities || cachedMeta.qualities || prev.qualities || [],
     parts_count: vidObj.parts_count || prev.parts_count || 1,
@@ -614,6 +619,7 @@ function toggleSave(id, e) {
     const v = ALL_VIDEOS_MAP[id] || (CUR_VID && CUR_VID.id === id ? {
       id: CUR_VID.id, serial_num: CUR_VID.serial_num, title: CUR_VID.title,
       thumbnail: CUR_VID.thumbnail, content_type: CUR_VID.content_type,
+      series_mode: CUR_VID.series_mode || "", seasons_count: CUR_VID.seasons_count || 0,
       category_name: CUR_VID.category_name,
       qualities: (CUR_VID.parts || []).map(p => p.quality).filter(Boolean),
       views: CUR_VID.views, parts_count: CUR_VID.parts.length, created_at: "Saved"
@@ -1052,6 +1058,16 @@ function formatCardRightBadge(v) {
     return `🎬 ${v.parts_count} Files`;
   }
   if (v.content_type === "series") {
+    const sc = Number(v.seasons_count || 0);
+    if (sc > 0 && v.series_mode === "season_complete") {
+      return `📺 ${sc} Seasons`;
+    }
+    if (sc > 1) {
+      return `📺 ${sc} Seasons • ${v.parts_count} Ep`;
+    }
+    if (sc === 1) {
+      return `📺 S01 • ${v.parts_count} Ep`;
+    }
     return `📺 ${v.parts_count} Episodes`;
   }
   return `🎞️ ${v.parts_count} Parts`;
@@ -1194,7 +1210,6 @@ function onSearchInput() {
     return;
   }
 
-  // ১) ইনস্ট্যান্ট ক্লায়েন্ট-সাইড ম্যাচ (0ms ল্যাগ)
   const lowQ = q.toLowerCase();
   const qNum = q.replace(/^#/, "");
   const localMatches = Object.values(ALL_VIDEOS_MAP).filter(v => {
@@ -1205,7 +1220,6 @@ function onSearchInput() {
     renderSearchSuggestions(localMatches, q, false);
   }
 
-  // ২) সার্ভার থেকে লাইভ সার্চ সাজেশন (১৮০ মিলিসেকেন্ড পর)
   clearTimeout(suggestTimer);
   suggestTimer = setTimeout(async () => {
     try {
@@ -1219,7 +1233,6 @@ function onSearchInput() {
     } catch {}
   }, 180);
 
-  // ৩) নিচের মেইন ফিডও আপডেট হবে
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     _renderTabUI("home", false);
@@ -1463,6 +1476,7 @@ function renderSaved() {
 async function openVideo(id) {
   tg.HapticFeedback.impactOccurred("light");
   hideSearchSuggest();
+  CUR_SEASON = 0;
   const vid = await api(`/api/video/${id}`);
   CUR_VID = vid;
   recordHistory({
@@ -1471,6 +1485,8 @@ async function openVideo(id) {
     title: vid.title,
     thumbnail: vid.thumbnail || "",
     content_type: vid.content_type || "video",
+    series_mode: vid.series_mode || "",
+    seasons_count: vid.seasons_count || 0,
     category_name: vid.category_name || "",
     qualities: (vid.parts || []).map(p => p.quality).filter(Boolean),
     parts_count: (vid.parts || []).length,
@@ -1479,6 +1495,56 @@ async function openVideo(id) {
   history.pushState({ view: "detail" }, "");
   _renderDetailUI();
   window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+function selectSeriesSeason(sNum) {
+  tg.HapticFeedback.selectionChanged();
+  CUR_SEASON = sNum;
+  _renderSeasonAndPartsUI();
+}
+
+function _renderSeasonAndPartsUI() {
+  const ctype = CUR_VID.content_type || "video";
+  const allParts = CUR_VID.parts || [];
+  const seasons = [...new Set(allParts.map(p => Number(p.season || 0)).filter(s => s > 0))].sort((a, b) => a - b);
+  const allSeasonComplete = allParts.length > 0 && allParts.every(p => p.is_season_complete);
+  const sTabsEl = document.getElementById("seasonTabs");
+
+  if (ctype === "series" && seasons.length > 0 && !allSeasonComplete) {
+    if (!seasons.includes(CUR_SEASON)) CUR_SEASON = seasons[0];
+    sTabsEl.classList.remove("hidden");
+    sTabsEl.innerHTML = seasons.map(s => {
+      const active = s === CUR_SEASON;
+      return `<button onclick="selectSeriesSeason(${s})" class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition active:scale-95 ${active
+        ? 'bg-gradient-to-r from-cyan-400 to-blue-500 text-black shadow'
+        : 'bg-white/10 text-gray-200 border border-white/10'}">Season ${String(s).padStart(2, "0")}</button>`;
+    }).join("");
+    CUR_FILTERED_PARTS = allParts.filter(p => Number(p.season || 0) === CUR_SEASON);
+  } else {
+    CUR_SEASON = 0;
+    sTabsEl.innerHTML = "";
+    sTabsEl.classList.add("hidden");
+    CUR_FILTERED_PARTS = allParts;
+  }
+
+  const tabs = document.getElementById("partTabs");
+  tabs.innerHTML = "";
+  const chunkSize = 20;
+  if (!(ctype === "movie" && CUR_FILTERED_PARTS.length <= chunkSize) && CUR_FILTERED_PARTS.length > chunkSize) {
+    const tabPrefix = allSeasonComplete ? "Seasons" : (ctype === "series" ? "Ep" : (ctype === "movie" ? "Files" : "Parts"));
+    for (let i = 0; i < CUR_FILTERED_PARTS.length; i += chunkSize) {
+      const end = Math.min(i + chunkSize, CUR_FILTERED_PARTS.length);
+      const startNum = allSeasonComplete
+        ? (CUR_FILTERED_PARTS[i]?.season || (i + 1))
+        : (CUR_FILTERED_PARTS[i]?.ep_num ?? CUR_FILTERED_PARTS[i]?.part_num ?? (i + 1));
+      const endNum = allSeasonComplete
+        ? (CUR_FILTERED_PARTS[end - 1]?.season || end)
+        : (CUR_FILTERED_PARTS[end - 1]?.ep_num ?? CUR_FILTERED_PARTS[end - 1]?.part_num ?? end);
+      const rangeTxt = startNum === endNum ? `${startNum}` : `${startNum}-${endNum}`;
+      tabs.innerHTML += `<button onclick="renderParts(${i}, ${end})" class="px-3.5 py-1.5 rounded-xl bg-white/10 text-xs font-bold whitespace-nowrap">${tabPrefix} ${rangeTxt}</button>`;
+    }
+  }
+  renderParts(0, Math.min(chunkSize, CUR_FILTERED_PARTS.length));
 }
 
 function _renderDetailUI() {
@@ -1517,9 +1583,20 @@ function _renderDetailUI() {
   }
 
   document.getElementById("detTitle").innerText = CUR_VID.title;
-  const countLabel = CUR_VID.content_type === "movie"
-    ? `${CUR_VID.parts.length} Qualities`
-    : (CUR_VID.content_type === "series" ? `${CUR_VID.parts.length} Episodes` : `${CUR_VID.parts.length} Parts`);
+  const allParts = CUR_VID.parts || [];
+  const seasons = [...new Set(allParts.map(p => Number(p.season || 0)).filter(s => s > 0))];
+  const allSeasonComplete = allParts.length > 0 && allParts.every(p => p.is_season_complete);
+
+  let countLabel = "";
+  if (CUR_VID.content_type === "movie") {
+    countLabel = `${allParts.length} Qualities`;
+  } else if (CUR_VID.content_type === "series") {
+    if (allSeasonComplete) countLabel = `${allParts.length} Seasons`;
+    else if (seasons.length > 1) countLabel = `${seasons.length} Seasons • ${allParts.length} Episodes`;
+    else countLabel = `${allParts.length} Episodes`;
+  } else {
+    countLabel = `${allParts.length} Parts`;
+  }
   document.getElementById("detMeta").innerText = `👁 ${CUR_VID.views} Views • 🎞️ ${countLabel}`;
   renderCurrentSaveStates();
 
@@ -1542,11 +1619,11 @@ function _renderDetailUI() {
   }
 
   const wrap = document.getElementById("allPartsUnlockWrap");
-  if (CUR_VID.parts.length > 1 && !CUR_VID.all_unlocked && !USER.is_vip) {
+  if (allParts.length > 1 && !CUR_VID.all_unlocked && !USER.is_vip) {
     const reqAds = CONFIG.ads_for_all_parts || 3;
     const prog = CUR_VID.ad_all_progress || 0;
-    const unitTxt = CUR_VID.content_type === "movie" ? "কোয়ালিটি" : (CUR_VID.content_type === "series" ? "এপিসোড" : "পার্ট");
-    document.getElementById("btnAdUnlockAll").innerText = `📺 ${reqAds}টি অ্যাড দেখে সব ${CUR_VID.parts.length}টি ${unitTxt} আনলক (${prog}/${reqAds})`;
+    const unitTxt = allSeasonComplete ? "সিজন" : (CUR_VID.content_type === "movie" ? "কোয়ালিটি" : (CUR_VID.content_type === "series" ? "এপিসোড" : "পার্ট"));
+    document.getElementById("btnAdUnlockAll").innerText = `📺 ${reqAds}টি অ্যাড দেখে সব ${allParts.length}টি ${unitTxt} আনলক (${prog}/${reqAds})`;
     document.getElementById("btnUnlockAll").innerText = `🪙 ${CONFIG.unlock_all_coin_price} কয়েনে সব ${unitTxt}`;
     document.getElementById("btnInviteUnlockAll").innerText = `🚀 ${CONFIG.invites_for_vip || 3} ইনভাইটে সব ফ্রি`;
     wrap.classList.remove("hidden");
@@ -1554,24 +1631,11 @@ function _renderDetailUI() {
     wrap.classList.add("hidden");
   }
 
-  const tabs = document.getElementById("partTabs");
-  tabs.innerHTML = "";
-  const chunkSize = 20;
-  if (!(CUR_VID.content_type === "movie" && CUR_VID.parts.length <= chunkSize)) {
-    const tabPrefix = CUR_VID.content_type === "series" ? "Ep" : (CUR_VID.content_type === "movie" ? "Files" : "Parts");
-    for (let i = 0; i < CUR_VID.parts.length; i += chunkSize) {
-      const end = Math.min(i + chunkSize, CUR_VID.parts.length);
-      const startNum = CUR_VID.parts[i]?.part_num ?? (i + 1);
-      const endNum = CUR_VID.parts[end - 1]?.part_num ?? end;
-      const rangeTxt = startNum === endNum ? `${startNum}` : `${startNum}-${endNum}`;
-      tabs.innerHTML += `<button onclick="renderParts(${i}, ${end})" class="px-3.5 py-1.5 rounded-xl bg-white/10 text-xs font-bold whitespace-nowrap">${tabPrefix} ${rangeTxt}</button>`;
-    }
-  }
-  renderParts(0, Math.min(chunkSize, CUR_VID.parts.length));
+  _renderSeasonAndPartsUI();
 }
 
 function renderParts(start, end) {
-  let slice = CUR_VID.parts.slice(start, end);
+  let slice = CUR_FILTERED_PARTS.slice(start, end);
   const isFreeNow = CONFIG.free_hour && CONFIG.free_hour.active;
   const ctype = CUR_VID.content_type || "video";
 
@@ -1594,8 +1658,9 @@ function renderParts(start, end) {
         ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-extrabold shadow active:scale-95 transition">📥 ${esc(p.title)}</button>`
         : `<button onclick="clickUnlock(${p.part_num})" class="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white text-xs font-extrabold shadow active:scale-95 transition">🔒 ${esc(p.title)}</button>`;
     } else if (ctype === "series") {
+      const getLbl = p.is_season_complete ? "📥 Get Season" : "📥 Get Episode";
       btnHTML = unlocked
-        ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-bold shadow active:scale-95 transition">📥 Get Episode</button>`
+        ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-bold shadow active:scale-95 transition">${getLbl}</button>`
         : `<button onclick="clickUnlock(${p.part_num})" class="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white text-xs font-bold shadow active:scale-95 transition">🔒 Unlock</button>`;
     } else {
       btnHTML = unlocked
@@ -1634,6 +1699,8 @@ async function unlockAllParts() {
       title: CUR_VID.title,
       thumbnail: CUR_VID.thumbnail || "",
       content_type: CUR_VID.content_type || "video",
+      series_mode: CUR_VID.series_mode || "",
+      seasons_count: CUR_VID.seasons_count || 0,
       category_name: CUR_VID.category_name || "",
       qualities: (CUR_VID.parts || []).map(p => p.quality).filter(Boolean),
       parts_count: (CUR_VID.parts || []).length,
@@ -1669,7 +1736,8 @@ function clickUnlock(partNum) {
   CUR_PART = partNum;
   const p = CUR_VID.parts.find(x => x.part_num === partNum);
   history.pushState({ view: "modal" }, "");
-  document.getElementById("unlockPartName").innerText = `${CUR_VID.title} - ${p ? p.title : ''}`;
+  const pLabel = p ? ((p.season > 0 && !p.is_season_complete) ? `Season ${String(p.season).padStart(2, "0")} • ${p.title}` : p.title) : "";
+  document.getElementById("unlockPartName").innerText = `${CUR_VID.title} - ${pLabel}`;
   document.getElementById("antiCheatMsg").classList.add("hidden");
   document.getElementById("adOptionsBox").classList.remove("hidden");
   document.getElementById("timerBox").classList.add("hidden");
@@ -1697,6 +1765,8 @@ async function handleAdSuccess(adType) {
           title: CUR_VID.title,
           thumbnail: CUR_VID.thumbnail || "",
           content_type: CUR_VID.content_type || "video",
+          series_mode: CUR_VID.series_mode || "",
+          seasons_count: CUR_VID.seasons_count || 0,
           category_name: CUR_VID.category_name || "",
           qualities: (CUR_VID.parts || []).map(p => p.quality).filter(Boolean),
           parts_count: (CUR_VID.parts || []).length,
@@ -1831,6 +1901,8 @@ async function deliverVideo(partNum, method) {
       title: CUR_VID.title,
       thumbnail: CUR_VID.thumbnail || "",
       content_type: CUR_VID.content_type || "video",
+      series_mode: CUR_VID.series_mode || "",
+      seasons_count: CUR_VID.seasons_count || 0,
       category_name: CUR_VID.category_name || "",
       qualities: (CUR_VID.parts || []).map(p => p.quality).filter(Boolean),
       parts_count: (CUR_VID.parts || []).length,
