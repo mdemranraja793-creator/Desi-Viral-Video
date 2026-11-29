@@ -209,12 +209,47 @@ def detect_video_quality(file_name: str, caption: str, width: int, height: int) 
 
     return ("", 0)
 
-def format_part_title(content_type: str, part_num: int, quality: str, file_size: float) -> str:
+def detect_season_episode(file_name: str, caption: str) -> tuple:
+    """Returns (season: int, episode: int, is_complete_season: bool)."""
+    for txt in (caption or "", file_name or ""):
+        if not txt:
+            continue
+        m = re.search(r"(?i)(?:season|s)\s*0*(\d{1,2})\s*[-._x\s]*(?:episode|ep|e)\s*0*(\d{1,4})", txt)
+        if m:
+            return (int(m.group(1)), int(m.group(2)), False)
+        m_x = re.search(r"(?i)\b0*(\d{1,2})x0*(\d{1,4})\b", txt)
+        if m_x:
+            return (int(m_x.group(1)), int(m_x.group(2)), False)
+
+    for txt in (caption or "", file_name or ""):
+        if not txt:
+            continue
+        m_s = re.search(r"(?i)(?:^|[^a-z0-9])(?:season\s*0*(\d{1,2})|s0*(\d{1,2})(?:\s*(?:complete|full|pack))?)(?:[^a-z0-9]|$)", txt)
+        if m_s:
+            s_val = int(m_s.group(1) or m_s.group(2))
+            m_e = re.search(r"(?i)(?:^|[^a-z0-9])(?:episode|ep|e)\s*0*(\d{1,4})(?:[^a-z0-9]|$)", txt)
+            if m_e:
+                return (s_val, int(m_e.group(1)), False)
+            return (s_val, 0, True)
+
+    for txt in (caption or "", file_name or ""):
+        if not txt:
+            continue
+        m_e = re.search(r"(?i)(?:^|[^a-z0-9])(?:episode|ep|e)\s*0*(\d{1,4})(?:[^a-z0-9]|$)", txt)
+        if m_e:
+            return (0, int(m_e.group(1)), False)
+
+    return (0, 0, False)
+
+def format_part_title(content_type: str, part_num: int, quality: str, file_size: float, season: int = 0, is_season_complete: bool = False) -> str:
     if content_type == "movie":
         if quality:
             return f"Download {quality}"
         return f"Download ({round(file_size)} MB)"
     if content_type == "series":
+        if is_season_complete and season > 0:
+            q_txt = f" ({quality})" if quality else ""
+            return f"Season {season:02d}{q_txt}"
         return f"Episode {part_num:02d}"
     return f"Part {part_num:02d}"
 
@@ -251,15 +286,90 @@ def upsert_movie_part(parts: list, new_part: dict, sort_parts: bool = False) -> 
 
     return parts, action_label, replaced
 
-def build_publish_keyboard(vid_id: str, is_published: bool = False) -> InlineKeyboardMarkup:
+def clean_part_for_db(p: dict) -> dict:
+    return {
+        "part_num": p["part_num"],
+        "title": p["title"],
+        "file_id": p["file_id"],
+        "message_id": p["message_id"],
+        "file_size": p.get("file_size", 0),
+        "duration": p.get("duration", 0),
+        "quality": p.get("quality", ""),
+        "quality_rank": p.get("quality_rank", 0),
+        "season": p.get("season", 0),
+        "ep_num": p.get("ep_num", p["part_num"]),
+        "is_season_complete": bool(p.get("is_season_complete", False))
+    }
+
+def append_series_part(parts: list, raw_part: dict, series_mode: str, cur_season: int, ep_cursor: int) -> tuple:
+    """Appends one series file and returns (updated_parts, action_label, next_season, next_ep_cursor)."""
+    parts = [dict(p) for p in parts]
+    next_pnum = max((p.get("part_num", 0) for p in parts), default=0) + 1
+    q = raw_part.get("quality", "")
+    sz = raw_part.get("file_size", 0)
+
+    if series_mode == "season_complete":
+        s_num = max(1, cur_season)
+        item = dict(raw_part)
+        item["part_num"] = next_pnum
+        item["season"] = s_num
+        item["ep_num"] = 0
+        item["is_season_complete"] = True
+        item["title"] = format_part_title("series", s_num, q, sz, season=s_num, is_season_complete=True)
+        parts.append(clean_part_for_db(item))
+        return parts, item["title"], s_num + 1, ep_cursor
+
+    if series_mode == "auto":
+        d_s, d_e, d_comp = detect_season_episode(raw_part.get("file_name", ""), raw_part.get("caption", ""))
+        s_num = d_s if d_s > 0 else max(1, cur_season)
+        if d_comp:
+            item = dict(raw_part)
+            item["part_num"] = next_pnum
+            item["season"] = s_num
+            item["ep_num"] = 0
+            item["is_season_complete"] = True
+            item["title"] = format_part_title("series", s_num, q, sz, season=s_num, is_season_complete=True)
+            parts.append(clean_part_for_db(item))
+            return parts, item["title"], s_num, ep_cursor
+        if d_e > 0:
+            ep_val = d_e
+        else:
+            existing_eps = [p.get("ep_num", p.get("part_num", 0)) for p in parts if p.get("season", 0) == s_num and not p.get("is_season_complete")]
+            ep_val = (max(existing_eps) + 1) if existing_eps else max(1, ep_cursor)
+        item = dict(raw_part)
+        item["part_num"] = next_pnum
+        item["season"] = s_num
+        item["ep_num"] = ep_val
+        item["is_season_complete"] = False
+        item["title"] = format_part_title("series", ep_val, q, sz, season=s_num, is_season_complete=False)
+        parts.append(clean_part_for_db(item))
+        return parts, f"S{s_num:02d} • {item['title']}", s_num, ep_val + 1
+
+    # Default: episode mode
+    s_num = max(1, cur_season)
+    ep_val = max(1, ep_cursor)
+    item = dict(raw_part)
+    item["part_num"] = next_pnum
+    item["season"] = s_num
+    item["ep_num"] = ep_val
+    item["is_season_complete"] = False
+    item["title"] = format_part_title("series", ep_val, q, sz, season=s_num, is_season_complete=False)
+    parts.append(clean_part_for_db(item))
+    return parts, f"S{s_num:02d} • {item['title']}", s_num, ep_val + 1
+
+def sort_series_parts_order(parts: list) -> list:
+    return sorted(parts, key=lambda p: (p.get("season", 0), 0 if p.get("is_season_complete") else 1, p.get("ep_num", p.get("part_num", 0)), p.get("part_num", 0)))
+
+def build_publish_keyboard(vid_id: str, is_published: bool = False, content_type: str = "video", series_mode: str = "", cur_season: int = 1) -> InlineKeyboardMarkup:
+    rows = []
+    if content_type == "series" and series_mode in ("episode", "auto"):
+        rows.append([InlineKeyboardButton(text=f"🔄 Season পরিবর্তন (বর্তমান: S{max(1, cur_season):02d})", callback_data=f"switch_season:{vid_id}")])
     if is_published:
-        return InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="🟢 আপলোড সম্পন্ন", callback_data=f"finish_upload_silent:{vid_id}")
-        ]])
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🟢 এখনই পাবলিশ করুন", callback_data=f"finish_upload:{vid_id}")],
-        [InlineKeyboardButton(text="⏰ শিডিউল করুন (পরে পাবলিশ)", callback_data=f"schedule_upload:{vid_id}")]
-    ])
+        rows.append([InlineKeyboardButton(text="🟢 আপলোড সম্পন্ন", callback_data=f"finish_upload_silent:{vid_id}")])
+    else:
+        rows.append([InlineKeyboardButton(text="🟢 এখনই পাবলিশ করুন", callback_data=f"finish_upload:{vid_id}")])
+        rows.append([InlineKeyboardButton(text="⏰ শিডিউল করুন (পরে পাবলিশ)", callback_data=f"schedule_upload:{vid_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 async def log_live_activity(text: str):
     try:
@@ -708,9 +818,13 @@ class UploadState(StatesGroup):
     waiting_category = State()
     waiting_thumb = State()
     waiting_title = State()
+    waiting_series_mode = State()
+    waiting_season_num = State()
     waiting_ep_start = State()
     waiting_existing_select = State()
     batch_parts = State()
+    waiting_batch_season_num = State()
+    waiting_batch_ep_start = State()
     waiting_schedule_day = State()
     waiting_schedule_time = State()
 
@@ -810,7 +924,20 @@ async def send_channel_notification(video_doc: dict):
         quals = list(dict.fromkeys(p.get("quality") for p in parts if p.get("quality")))
         info_line = f"🎞️ <b>Quality:</b> {' • '.join(quals) if quals else f'{parts_count:02d} Files'}\n"
     elif ctype == "series":
-        if parts and parts[0].get("part_num", 1) > 1:
+        seasons = sorted({p.get("season", 0) for p in parts if p.get("season", 0) > 0})
+        all_comp = bool(parts) and all(p.get("is_season_complete") for p in parts)
+        if seasons and all_comp:
+            if len(seasons) == 1:
+                info_line = f"📺 <b>Season:</b> {seasons[0]:02d} (Complete)\n"
+            else:
+                info_line = f"📺 <b>Seasons:</b> {seasons[0]:02d} - {seasons[-1]:02d} ({parts_count:02d} টি)\n"
+        elif len(seasons) > 1:
+            info_line = f"📺 <b>Seasons:</b> {seasons[0]:02d} - {seasons[-1]:02d} ({parts_count:02d} Episodes)\n"
+        elif len(seasons) == 1:
+            ep_nums = [p.get("ep_num") or p.get("part_num", 1) for p in parts]
+            ep_range = f"{min(ep_nums):02d}" if min(ep_nums) == max(ep_nums) else f"{min(ep_nums):02d} - {max(ep_nums):02d}"
+            info_line = f"📺 <b>Season {seasons[0]:02d}:</b> Episodes {ep_range} ({parts_count:02d} টি)\n"
+        elif parts and parts[0].get("part_num", 1) > 1:
             first_ep = parts[0]["part_num"]
             last_ep = parts[-1]["part_num"]
             ep_range = f"{first_ep:02d}" if first_ep == last_ep else f"{first_ep:02d} - {last_ep:02d}"
@@ -902,6 +1029,7 @@ async def get_missing_channels(uid: int, cfg: dict) -> list:
 
 async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
     vid_id = str(vid["_id"])
+    part_label = f"Season {part['season']:02d} • {part['title']}" if (part.get("season") and not part.get("is_season_complete")) else part["title"]
     missing = await get_missing_channels(uid, cfg)
     if missing:
         btns = [[InlineKeyboardButton(text=f"🔵 {ch['name']} (Join)", url=ch["url"])] for ch in missing]
@@ -909,7 +1037,7 @@ async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
         kb = InlineKeyboardMarkup(inline_keyboard=btns)
         cap = (
             f"🎬 <b>আপনার ভিডিওটি আনলক হয়েছে!</b>\n"
-            f"🎞️ <b>{vid['title']} - {part['title']}</b>\n\n"
+            f"🎞️ <b>{vid['title']} - {part_label}</b>\n\n"
             f"🔒 ভিডিওটি পেতে নিচের চ্যানেলে জয়েন করে <b>জয়েন করেছি</b> বাটনে ক্লিক করুন 👇"
         )
         try:
@@ -933,14 +1061,19 @@ async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
     if cur_idx != -1 and cur_idx + 1 < len(parts_list):
         next_p = parts_list[cur_idx + 1]
         if ctype == "series":
-            next_lbl = f"🟡 পরের এপিসোড ({next_p['title']})"
+            if next_p.get("is_season_complete"):
+                next_lbl = f"🟡 পরের সিজন ({next_p['title']})"
+            elif next_p.get("season") and next_p.get("season") != part.get("season"):
+                next_lbl = f"🟡 Season {next_p['season']:02d} • {next_p['title']}"
+            else:
+                next_lbl = f"🟡 পরের এপিসোড ({next_p['title']})"
         elif ctype == "movie":
             next_lbl = "🟡 অন্য কোয়ালিটি দেখুন"
         else:
             next_lbl = f"🟡 পরের পার্ট ({next_p['title']})"
         dm_btns.append([InlineKeyboardButton(text=next_lbl, web_app=WebAppInfo(url=f"{MINI_APP_URL}?vid={vid_id}"))])
     kb = InlineKeyboardMarkup(inline_keyboard=dm_btns)
-    cap = f"🎬 <b>{vid['title']}</b>\n🎞️ <b>{part['title']}</b>{warn_txt}"
+    cap = f"🎬 <b>{vid['title']}</b>\n🎞️ <b>{part_label}</b>{warn_txt}"
 
     try:
         sent = await bot.copy_message(
@@ -1199,7 +1332,9 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
             "file_size": f_size,
             "duration": getattr(media, "duration", 0),
             "quality": q_label,
-            "quality_rank": q_rank
+            "quality_rank": q_rank,
+            "file_name": f_name,
+            "caption": message.caption or ""
         }
 
         current_state = await state.get_state()
@@ -1217,12 +1352,12 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
                     ctype = vid.get("content_type", "video")
                     parts = list(vid.get("parts", []))
                     is_pub = vid.get("is_published", False) is not False
-                    kb = build_publish_keyboard(vid_id_str, is_published=is_pub)
 
                     if ctype == "movie":
-                        parts, action_lbl, replaced = upsert_movie_part(parts, part_data, sort_parts=(not is_pub))
+                        parts, action_lbl, replaced = upsert_movie_part(parts, clean_part_for_db({**part_data, "part_num": 1, "title": ""}), sort_parts=(not is_pub))
                         await videos_col.update_one({"_id": vid_id}, {"$set": {"parts": parts}})
                         clear_feed_cache()
+                        kb = build_publish_keyboard(vid_id_str, is_published=is_pub, content_type="movie")
                         summary = " • ".join(p["title"] for p in parts)
                         note = "♻️ ডুপ্লিকেট কোয়ালিটি রিপ্লেস হয়েছে!" if replaced else "✅ যুক্ত হয়েছে!"
                         await message.reply(
@@ -1231,13 +1366,34 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
                         )
                         return
 
+                    if ctype == "series":
+                        s_mode = data.get("series_mode") or vid.get("series_mode") or "episode"
+                        cur_season = int(data.get("cur_season") or 1)
+                        ep_cursor = int(data.get("ep_cursor") or (max((p.get("ep_num", p.get("part_num", 0)) for p in parts if p.get("season", 0) == cur_season and not p.get("is_season_complete")), default=0) + 1))
+                        parts, action_lbl, next_season, next_ep = append_series_part(parts, part_data, s_mode, cur_season, ep_cursor)
+                        if not is_pub:
+                            parts = sort_series_parts_order(parts)
+                        await videos_col.update_one({"_id": vid_id}, {"$set": {"parts": parts, "series_mode": s_mode}})
+                        await state.update_data(cur_season=next_season, ep_cursor=next_ep, series_mode=s_mode)
+                        clear_feed_cache()
+                        kb = build_publish_keyboard(vid_id_str, is_published=is_pub, content_type="series", series_mode=s_mode, cur_season=next_season)
+                        await message.reply(
+                            f"✅ <b>{action_lbl}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান অথবা নিচের বাটনে চাপুন 👇",
+                            parse_mode="HTML", reply_markup=kb
+                        )
+                        return
+
                     next_num = max((p.get("part_num", 0) for p in parts), default=0) + 1
-                    part_data["part_num"] = next_num
-                    part_data["title"] = format_part_title(ctype, next_num, q_label, f_size)
-                    await videos_col.update_one({"_id": vid_id}, {"$push": {"parts": part_data}})
+                    clean_item = clean_part_for_db({
+                        **part_data,
+                        "part_num": next_num,
+                        "title": format_part_title(ctype, next_num, q_label, f_size)
+                    })
+                    await videos_col.update_one({"_id": vid_id}, {"$push": {"parts": clean_item}})
                     clear_feed_cache()
+                    kb = build_publish_keyboard(vid_id_str, is_published=is_pub, content_type=ctype)
                     await message.reply(
-                        f"✅ <b>{part_data['title']}</b> যুক্ত হয়েছে! আরও ফাইল থাকলে পাঠান অথবা নিচের বাটনে চাপুন 👇",
+                        f"✅ <b>{clean_item['title']}</b> যুক্ত হয়েছে! আরও ফাইল থাকলে পাঠান অথবা নিচের বাটনে চাপুন 👇",
                         parse_mode="HTML", reply_markup=kb
                     )
                     return
@@ -1247,6 +1403,8 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
             UploadState.waiting_category.state,
             UploadState.waiting_thumb.state,
             UploadState.waiting_title.state,
+            UploadState.waiting_series_mode.state,
+            UploadState.waiting_season_num.state,
             UploadState.waiting_ep_start.state,
         }:
             data = await state.get_data()
@@ -1378,7 +1536,7 @@ async def handle_thumb_invalid(message: types.Message, state: FSMContext):
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🟡 Skip Thumbnail", callback_data="skip_thumb")]])
     await message.reply("🖼️ এখন অনুগ্রহ করে <b>Thumbnail ছবি</b> পাঠান অথবা <b>Skip Thumbnail</b> বাটনে চাপুন 👇", parse_mode="HTML", reply_markup=kb)
 
-async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num: int = 1, edit_mode: bool = False):
+async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num: int = 1, season_num: int = 1, series_mode: str = "episode", edit_mode: bool = False):
     data = await state.get_data()
     ctype = data.get("content_type", "video")
     title = data.get("video_title", "Untitled")
@@ -1389,10 +1547,18 @@ async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num:
         await (target_msg.edit_text(txt) if edit_mode else target_msg.reply(txt))
         return
 
+    cur_s = max(1, season_num)
+    ep_cur = max(1, start_num)
+
     if ctype == "movie":
         final_parts = []
         for p in pending:
-            final_parts, _, _ = upsert_movie_part(final_parts, p, sort_parts=True)
+            final_parts, _, _ = upsert_movie_part(final_parts, clean_part_for_db({**p, "part_num": 1, "title": ""}), sort_parts=True)
+    elif ctype == "series":
+        final_parts = []
+        for p in pending:
+            final_parts, _, cur_s, ep_cur = append_series_part(final_parts, p, series_mode, cur_s, ep_cur)
+        final_parts = sort_series_parts_order(final_parts)
     else:
         final_parts = []
         for idx, p in enumerate(pending):
@@ -1400,7 +1566,7 @@ async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num:
             item = dict(p)
             item["part_num"] = ep_num
             item["title"] = format_part_title(ctype, ep_num, item.get("quality", ""), item.get("file_size", 0))
-            final_parts.append(item)
+            final_parts.append(clean_part_for_db(item))
 
     now = datetime.now(timezone.utc)
     last_v = await videos_col.find_one({"serial_num": {"$exists": True}}, sort=[("serial_num", -1)])
@@ -1410,6 +1576,7 @@ async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num:
         "serial_num": next_serial,
         "title": title,
         "content_type": ctype,
+        "series_mode": series_mode if ctype == "series" else "",
         "category": data.get("category", ""),
         "category_name": data.get("category_name", ""),
         "is_18": bool(data.get("is_18", False)),
@@ -1427,12 +1594,30 @@ async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num:
     res = await videos_col.insert_one(doc)
     doc["_id"] = res.inserted_id
     vid_id = str(res.inserted_id)
-    await state.update_data(target_vid_id=vid_id, pending_parts=[])
+    await state.update_data(
+        target_vid_id=vid_id,
+        pending_parts=[],
+        series_mode=series_mode if ctype == "series" else "",
+        cur_season=cur_s,
+        ep_cursor=ep_cur
+    )
     await state.set_state(UploadState.batch_parts)
 
-    kb = build_publish_keyboard(vid_id, is_published=False)
-    parts_preview = " • ".join(p["title"] for p in final_parts)
-    extra_hint = "আরও কোয়ালিটি (480p/720p/1080p) থাকলে পাঠান" if ctype == "movie" else ("আরও এপিসোড থাকলে পাঠান" if ctype == "series" else "আরও পার্ট থাকলে পাঠান")
+    kb = build_publish_keyboard(vid_id, is_published=False, content_type=ctype, series_mode=series_mode, cur_season=cur_s)
+    if ctype == "series":
+        preview_items = [
+            p["title"] if p.get("is_season_complete") else f"S{p.get('season', 1):02d}•Ep{p.get('ep_num', p['part_num']):02d}"
+            for p in final_parts[:6]
+        ]
+        parts_preview = " | ".join(preview_items) + (f" ... (+{len(final_parts)-6})" if len(final_parts) > 6 else "")
+        extra_hint = "আরও সিজন/ফাইল থাকলে পাঠান" if series_mode == "season_complete" else "আরও এপিসোড থাকলে পাঠান (অন্য সিজন যোগ করতে 🔄 Season পরিবর্তন চাপুন)"
+    elif ctype == "movie":
+        parts_preview = " • ".join(p["title"] for p in final_parts)
+        extra_hint = "আরও কোয়ালিটি (480p/720p/1080p) থাকলে পাঠান"
+    else:
+        parts_preview = " • ".join(p["title"] for p in final_parts)
+        extra_hint = "আরও পার্ট থাকলে পাঠান"
+
     msg_txt = (
         f"✅ <b>#{next_serial:02d} {doc['title']}</b> সেভ হয়েছে!\n"
         f"🎞️ <b>যুক্ত হয়েছে:</b> {parts_preview}\n\n"
@@ -1450,25 +1635,92 @@ async def handle_title(message: types.Message, state: FSMContext):
     await state.update_data(video_title=message.text.strip())
 
     if ctype == "series":
-        await state.set_state(UploadState.waiting_ep_start)
+        await state.set_state(UploadState.waiting_series_mode)
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="1️⃣ Episode 01 থেকে শুরু", callback_data="ep_start_1")]
+            [InlineKeyboardButton(text="⚡ Auto-Detect (ফাইলের নাম থেকে)", callback_data="smode_auto")],
+            [InlineKeyboardButton(text="📦 Season Complete (১ ফাইল = ১ সিজন)", callback_data="smode_season_complete")],
+            [InlineKeyboardButton(text="🎞️ Episode Mode (সিজন + এপিসোড)", callback_data="smode_episode")]
         ])
         await message.reply(
-            "🔢 <b>এপিসোড কত নম্বর থেকে শুরু হবে?</b>\n\n"
-            "আপনি যে সংখ্যাটি লিখবেন ঠিক সেই নম্বর থেকে সিরিয়াল শুরু হবে:\n"
-            "• <code>1</code> লিখলে → Episode 01, 02, 03...\n"
-            "• <code>101</code> লিখলে → Episode 101, 102, 103...\n\n"
-            "সংখ্যা লিখে পাঠান অথবা নিচের বাটনে চাপুন 👇",
+            "📺 <b>ওয়েব সিরিজ আপলোড মোড সিলেক্ট করুন:</b>\n\n"
+            "• <b>⚡ Auto-Detect:</b> ফাইলের নাম/ক্যাপশনে <code>S01E01</code> বা <code>Season 1</code> থাকলে অটো ধরে নেবে।\n"
+            "• <b>📦 Season Complete:</b> যদি প্রতিটি সিজনের জন্য ১টা করে পুরো কমপ্লিট ফাইল থাকে (Season 01, 02... 11)।\n"
+            "• <b>🎞️ Episode Mode:</b> ম্যানুয়ালি Season ও Episode নম্বর দিয়ে সাজাতে চাইলে।",
             parse_mode="HTML", reply_markup=kb
         )
         return
 
     await create_video_and_enter_batch(message, state, start_num=1, edit_mode=False)
 
+@dp.callback_query(UploadState.waiting_series_mode, F.data.startswith("smode_"))
+async def cb_series_mode(call: types.CallbackQuery, state: FSMContext):
+    mode = call.data.replace("smode_", "")
+    await state.update_data(series_mode=mode)
+    if mode == "auto":
+        await create_video_and_enter_batch(call.message, state, start_num=1, season_num=1, series_mode="auto", edit_mode=True)
+        await safe_call_answer(call, "✅ Auto-Detect সম্পন্ন!")
+        return
+
+    await state.set_state(UploadState.waiting_season_num)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="1️⃣ Season 01 থেকে শুরু", callback_data="snum_1")]
+    ])
+    prompt_txt = (
+        "📦 <b>কত নম্বর Season থেকে শুরু হবে?</b>\n\n"
+        "আপনি ৭ বা ১১টা সিজনের ফাইল দিলে ডিফল্টভাবে <code>1</code> দিলে Season 01, Season 02... হয়ে যাবে।\n"
+        "সংখ্যা লিখে পাঠান অথবা নিচের বাটনে চাপুন 👇"
+        if mode == "season_complete" else
+        "📺 <b>এখন কোন Season আপলোড করছেন?</b>\n\n"
+        "সিজনের নম্বর লিখে পাঠান (যেমন: <code>1</code>, <code>2</code>, <code>5</code>) অথবা নিচের বাটনে চাপুন 👇"
+    )
+    await call.message.edit_text(prompt_txt, parse_mode="HTML", reply_markup=kb)
+    await safe_call_answer(call)
+
+async def proceed_after_season_num(target_msg, state: FSMContext, s_num: int, edit_mode: bool):
+    data = await state.get_data()
+    mode = data.get("series_mode", "episode")
+    await state.update_data(cur_season=s_num)
+    if mode == "season_complete":
+        await create_video_and_enter_batch(target_msg, state, start_num=1, season_num=s_num, series_mode="season_complete", edit_mode=edit_mode)
+        return
+
+    await state.set_state(UploadState.waiting_ep_start)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="1️⃣ Episode 01 থেকে শুরু", callback_data="ep_start_1")]
+    ])
+    txt = (
+        f"🔢 <b>Season {s_num:02d}-এর এপিসোড কত নম্বর থেকে শুরু হবে?</b>\n\n"
+        f"• <code>1</code> লিখলে → Episode 01, 02, 03...\n"
+        f"• <code>101</code> লিখলে → Episode 101, 102, 103...\n\n"
+        f"সংখ্যা লিখে পাঠান অথবা নিচের বাটনে চাপুন 👇"
+    )
+    if edit_mode:
+        await target_msg.edit_text(txt, parse_mode="HTML", reply_markup=kb)
+    else:
+        await target_msg.reply(txt, parse_mode="HTML", reply_markup=kb)
+
+@dp.callback_query(UploadState.waiting_season_num, F.data == "snum_1")
+async def cb_season_num_one(call: types.CallbackQuery, state: FSMContext):
+    await proceed_after_season_num(call.message, state, 1, edit_mode=True)
+    await safe_call_answer(call, "✅ Season 01 সিলেক্ট হয়েছে!")
+
+@dp.message(UploadState.waiting_season_num, F.text)
+async def handle_season_num(message: types.Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    bn_map = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+    raw = (message.text or "").translate(bn_map).strip()
+    if not raw.isdigit() or int(raw) < 1 or int(raw) > 99:
+        await message.reply("⚠️ অনুগ্রহ করে ১ থেকে ৯৯-এর মধ্যে একটি সঠিক Season নম্বর লিখুন (যেমন: <code>1</code> বা <code>2</code>)!", parse_mode="HTML")
+        return
+    await proceed_after_season_num(message, state, int(raw), edit_mode=False)
+
 @dp.callback_query(UploadState.waiting_ep_start, F.data == "ep_start_1")
 async def cb_ep_start_one(call: types.CallbackQuery, state: FSMContext):
-    await create_video_and_enter_batch(call.message, state, start_num=1, edit_mode=True)
+    data = await state.get_data()
+    s_num = int(data.get("cur_season") or 1)
+    mode = data.get("series_mode") or "episode"
+    await create_video_and_enter_batch(call.message, state, start_num=1, season_num=s_num, series_mode=mode, edit_mode=True)
     await safe_call_answer(call, "✅ Episode 01 থেকে শুরু হয়েছে!")
 
 @dp.message(UploadState.waiting_ep_start, F.text)
@@ -1480,7 +1732,107 @@ async def handle_ep_start_num(message: types.Message, state: FSMContext):
     if not raw.isdigit() or int(raw) < 1 or int(raw) > 99999:
         await message.reply("⚠️ অনুগ্রহ করে ১ বা তার বেশি একটি সঠিক সংখ্যা লিখুন (যেমন: <code>1</code> বা <code>101</code>)!", parse_mode="HTML")
         return
-    await create_video_and_enter_batch(message, state, start_num=int(raw), edit_mode=False)
+    data = await state.get_data()
+    s_num = int(data.get("cur_season") or 1)
+    mode = data.get("series_mode") or "episode"
+    await create_video_and_enter_batch(message, state, start_num=int(raw), season_num=s_num, series_mode=mode, edit_mode=False)
+
+# ---------------- SWITCH SEASON MID-BATCH ----------------
+@dp.callback_query(F.data.startswith("switch_season:"))
+async def cb_switch_season(call: types.CallbackQuery, state: FSMContext):
+    vid_id = call.data.split(":", 1)[1]
+    data = await state.get_data()
+    cur_s = int(data.get("cur_season") or 1)
+    next_s = cur_s + 1
+    await state.update_data(target_vid_id=vid_id)
+    await state.set_state(UploadState.waiting_batch_season_num)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"➡️ Season {next_s:02d} শুরু করুন", callback_data=f"bsnum_{next_s}")],
+        [InlineKeyboardButton(text="← ফিরে যান", callback_data=f"bsnum_cancel:{vid_id}")]
+    ])
+    await call.message.edit_text(
+        f"🔄 <b>নতুন Season সিলেক্ট করুন</b> (বর্তমান: Season {cur_s:02d})\n\n"
+        f"নিচের বাটনে চাপুন অথবা যেকোনো Season নম্বর লিখে পাঠান (যেমন: <code>2</code>, <code>3</code>):",
+        parse_mode="HTML", reply_markup=kb
+    )
+    await safe_call_answer(call)
+
+@dp.callback_query(F.data.startswith("bsnum_cancel:"))
+async def cb_batch_season_cancel(call: types.CallbackQuery, state: FSMContext):
+    vid_id = call.data.split(":", 1)[1]
+    await state.set_state(UploadState.batch_parts)
+    data = await state.get_data()
+    vid = await videos_col.find_one({"_id": ObjectId(vid_id)}) if ObjectId.is_valid(vid_id) else None
+    is_pub = (vid.get("is_published", False) is not False) if vid else False
+    cur_s = int(data.get("cur_season") or 1)
+    s_mode = data.get("series_mode") or (vid.get("series_mode") if vid else "episode") or "episode"
+    kb = build_publish_keyboard(vid_id, is_published=is_pub, content_type="series", series_mode=s_mode, cur_season=cur_s)
+    await call.message.edit_text(f"📺 এখন <b>Season {cur_s:02d}</b>-এর ফাইল পাঠাতে পারেন অথবা পাবলিশ করুন 👇", parse_mode="HTML", reply_markup=kb)
+    await safe_call_answer(call)
+
+async def proceed_batch_season(target_msg, state: FSMContext, new_s: int, edit_mode: bool):
+    await state.update_data(cur_season=new_s)
+    await state.set_state(UploadState.waiting_batch_ep_start)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="1️⃣ Episode 01 থেকে শুরু", callback_data="bep_1")]
+    ])
+    txt = (
+        f"📺 <b>Season {new_s:02d} সিলেক্ট হয়েছে!</b>\n\n"
+        f"এপিসোড কত নম্বর থেকে শুরু হবে? সংখ্যা লিখুন অথবা নিচের বাটনে চাপুন 👇"
+    )
+    if edit_mode:
+        await target_msg.edit_text(txt, parse_mode="HTML", reply_markup=kb)
+    else:
+        await target_msg.reply(txt, parse_mode="HTML", reply_markup=kb)
+
+@dp.callback_query(UploadState.waiting_batch_season_num, F.data.startswith("bsnum_"))
+async def cb_batch_season_pick(call: types.CallbackQuery, state: FSMContext):
+    new_s = int(call.data.replace("bsnum_", ""))
+    await proceed_batch_season(call.message, state, new_s, edit_mode=True)
+    await safe_call_answer(call, f"✅ Season {new_s:02d}")
+
+@dp.message(UploadState.waiting_batch_season_num, F.text)
+async def handle_batch_season_num(message: types.Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    bn_map = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+    raw = (message.text or "").translate(bn_map).strip()
+    if not raw.isdigit() or int(raw) < 1 or int(raw) > 99:
+        await message.reply("⚠️ অনুগ্রহ করে ১ থেকে ৯৯-এর মধ্যে একটি সঠিক Season নম্বর লিখুন!", parse_mode="HTML")
+        return
+    await proceed_batch_season(message, state, int(raw), edit_mode=False)
+
+async def finish_batch_season_switch(target_msg, state: FSMContext, ep_start: int, edit_mode: bool):
+    await state.update_data(ep_cursor=ep_start)
+    await state.set_state(UploadState.batch_parts)
+    data = await state.get_data()
+    vid_id = data.get("target_vid_id", "")
+    cur_s = int(data.get("cur_season") or 1)
+    s_mode = data.get("series_mode") or "episode"
+    vid = await videos_col.find_one({"_id": ObjectId(vid_id)}) if ObjectId.is_valid(vid_id) else None
+    is_pub = (vid.get("is_published", False) is not False) if vid else False
+    kb = build_publish_keyboard(vid_id, is_published=is_pub, content_type="series", series_mode=s_mode, cur_season=cur_s)
+    txt = f"✅ এখন <b>Season {cur_s:02d} • Episode {ep_start:02d}</b> থেকে ফাইল পাঠান!\nশেষ হলে নিচের বাটনে চাপুন 👇"
+    if edit_mode:
+        await target_msg.edit_text(txt, parse_mode="HTML", reply_markup=kb)
+    else:
+        await target_msg.reply(txt, parse_mode="HTML", reply_markup=kb)
+
+@dp.callback_query(UploadState.waiting_batch_ep_start, F.data == "bep_1")
+async def cb_batch_ep_one(call: types.CallbackQuery, state: FSMContext):
+    await finish_batch_season_switch(call.message, state, 1, edit_mode=True)
+    await safe_call_answer(call, "✅ রেডি! এখন ভিডিও ফাইল পাঠান।")
+
+@dp.message(UploadState.waiting_batch_ep_start, F.text)
+async def handle_batch_ep_start(message: types.Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    bn_map = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+    raw = (message.text or "").translate(bn_map).strip()
+    if not raw.isdigit() or int(raw) < 1 or int(raw) > 99999:
+        await message.reply("⚠️ অনুগ্রহ করে ১ বা তার বেশি সঠিক এপিসোড নম্বর লিখুন!", parse_mode="HTML")
+        return
+    await finish_batch_season_switch(message, state, int(raw), edit_mode=False)
 
 @dp.callback_query(F.data.startswith("schedule_upload"))
 async def cb_schedule_upload(call: types.CallbackQuery, state: FSMContext):
@@ -1681,12 +2033,26 @@ async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
     parts = list(vid.get("parts", []))
     added_labels = []
     is_pub = vid.get("is_published", False) is not False
+    s_mode = vid.get("series_mode") or "episode"
+    cur_s = max((p.get("season", 0) for p in parts), default=0) or 1
+    if s_mode == "season_complete":
+        cur_s = max((p.get("season", 0) for p in parts), default=0) + 1
+        ep_cur = 1
+    else:
+        ep_cur = max((p.get("ep_num", p.get("part_num", 0)) for p in parts if p.get("season", 0) == cur_s and not p.get("is_season_complete")), default=0) + 1
 
     if ctype == "movie":
         for p in pending:
-            parts, action_lbl, _ = upsert_movie_part(parts, p, sort_parts=(not is_pub))
+            parts, action_lbl, _ = upsert_movie_part(parts, clean_part_for_db({**p, "part_num": 1, "title": ""}), sort_parts=(not is_pub))
             added_labels.append(action_lbl)
         await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$set": {"parts": parts}})
+    elif ctype == "series":
+        for p in pending:
+            parts, action_lbl, cur_s, ep_cur = append_series_part(parts, p, s_mode, cur_s, ep_cur)
+            added_labels.append(action_lbl)
+        if not is_pub:
+            parts = sort_series_parts_order(parts)
+        await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$set": {"parts": parts, "series_mode": s_mode}})
     else:
         next_num = max((p.get("part_num", 0) for p in parts), default=0) + 1
         new_items = []
@@ -1695,15 +2061,15 @@ async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
             item["part_num"] = next_num
             item["title"] = format_part_title(ctype, next_num, item.get("quality", ""), item.get("file_size", 0))
             added_labels.append(item["title"])
-            new_items.append(item)
+            new_items.append(clean_part_for_db(item))
             next_num += 1
         await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$push": {"parts": {"$each": new_items}}})
 
     clear_feed_cache()
-    await state.update_data(target_vid_id=vid_id, pending_parts=[])
+    await state.update_data(target_vid_id=vid_id, pending_parts=[], series_mode=s_mode, cur_season=cur_s, ep_cursor=ep_cur)
     await state.set_state(UploadState.batch_parts)
 
-    kb = build_publish_keyboard(vid_id, is_published=is_pub)
+    kb = build_publish_keyboard(vid_id, is_published=is_pub, content_type=ctype, series_mode=s_mode, cur_season=cur_s)
     await call.message.edit_text(
         f"✅ <b>{vid['title']}</b>-এ <b>{', '.join(added_labels)}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটনে চাপুন:",
         parse_mode="HTML", reply_markup=kb
@@ -2119,7 +2485,7 @@ async def api_search_suggest(q: str = "", cat: str = "", allow_18: int = 0):
 
     docs = await videos_col.find(
         full_q,
-        {"title": 1, "thumbnail": 1, "serial_num": 1, "content_type": 1, "category_name": 1, "parts": 1}
+        {"title": 1, "thumbnail": 1, "serial_num": 1, "content_type": 1, "series_mode": 1, "category_name": 1, "parts": 1}
     ).sort("created_at", -1).limit(8).to_list(8)
 
     ai_matched = False
@@ -2132,12 +2498,15 @@ async def api_search_suggest(q: str = "", cat: str = "", allow_18: int = 0):
     items = []
     for v in docs:
         parts = v.get("parts", [])
+        seasons_count = len({p.get("season", 0) for p in parts if p.get("season", 0) > 0})
         items.append({
             "id": str(v["_id"]),
             "serial_num": v.get("serial_num", 0),
             "title": v["title"],
             "thumbnail": v.get("thumbnail", ""),
             "content_type": v.get("content_type", "video"),
+            "series_mode": v.get("series_mode", ""),
+            "seasons_count": seasons_count,
             "category_name": v.get("category_name", ""),
             "qualities": list(dict.fromkeys(p.get("quality") for p in parts if p.get("quality"))),
             "parts_count": len(parts)
@@ -2213,11 +2582,14 @@ async def api_videos(q: str = "", page: int = 1, cat: str = "", allow_18: int = 
 
     def serialize(v):
         parts = v.get("parts", [])
+        seasons_count = len({p.get("season", 0) for p in parts if p.get("season", 0) > 0})
         return {
             "id": str(v["_id"]),
             "serial_num": v.get("serial_num", 0),
             "title": v["title"], "thumbnail": v.get("thumbnail", ""),
             "content_type": v.get("content_type", "video"),
+            "series_mode": v.get("series_mode", ""),
+            "seasons_count": seasons_count,
             "category": v.get("category", ""),
             "category_name": v.get("category_name", ""),
             "is_18": bool(v.get("is_18", False)),
@@ -2257,15 +2629,21 @@ async def api_video_detail(vid_id: str, x_init_data: str = Header("")):
             seen_qualities.add(q_val)
         parts.append({
             "part_num": p["part_num"],
+            "season": p.get("season", 0),
+            "ep_num": p.get("ep_num", p["part_num"]),
+            "is_season_complete": bool(p.get("is_season_complete", False)),
             "title": p["title"],
             "quality": p.get("quality", ""),
             "size": p.get("file_size", 0),
             "unlocked": all_unlocked or (p["part_num"] in unlocked_parts)
         })
+    seasons_count = len({p.get("season", 0) for p in parts if p.get("season", 0) > 0})
     return {
         "id": str(vid["_id"]), "serial_num": vid.get("serial_num", 0),
         "title": vid["title"], "thumbnail": vid.get("thumbnail", ""),
         "content_type": ctype,
+        "series_mode": vid.get("series_mode", ""),
+        "seasons_count": seasons_count,
         "category": vid.get("category", ""),
         "category_name": vid.get("category_name", ""),
         "is_18": bool(vid.get("is_18", False)),
