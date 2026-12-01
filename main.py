@@ -802,7 +802,7 @@ async def maybe_trigger_ai_reply(user_name: str, user_text: str):
         except Exception as e:
             AI_STATE["last_error"] = str(e)
 
-# ---------------- FSM STATES ----------------
+# ---------------- FSM STATES (MUST BE DEFINED HERE) ----------------
 class UploadState(StatesGroup):
     waiting_type = State()
     waiting_category = State()
@@ -812,7 +812,7 @@ class UploadState(StatesGroup):
     waiting_season_num = State()
     waiting_ep_start = State()
     waiting_existing_select = State()
-    waiting_old_search = State()  # BOT-05 Search Old Movies
+    waiting_old_search = State()
     batch_parts = State()
     waiting_batch_season_num = State()
     waiting_batch_ep_start = State()
@@ -847,6 +847,7 @@ async def track_visit_time_geo(country_code: str = ""):
             inc_doc[f"high_cpm_hours.{hr}"] = 1
     await analytics_col.update_one({"date": today_bd}, {"$inc": inc_doc}, upsert=True)
 
+# ---------------- DUAL CDN IMAGE PROCESSING & UPLOADER ----------------
 def process_image_bytes_to_webp(raw_bytes: bytes) -> bytes:
     bio = io.BytesIO(raw_bytes)
     img = Image.open(bio).convert("RGB")
@@ -868,49 +869,80 @@ def process_image_bytes_to_webp(raw_bytes: bytes) -> bytes:
     bg.paste(fg, ((target_w - fg.width) // 2, (target_h - fg.height) // 2))
 
     out = io.BytesIO()
-    bg.save(out, format="WEBP", quality=95, method=6)
+    bg.save(out, format="JPEG", quality=92, optimize=True)
     res_bytes = out.getvalue()
     del img, bg, fg
     gc.collect()
     return res_bytes
 
-async def upload_webp_to_imgbb(webp_bytes: bytes) -> str:
+async def upload_webp_to_imgbb(img_bytes: bytes) -> str:
     if not IMGBB_API_KEY:
         raise RuntimeError("IMGBB_API_KEY missing")
-    async with httpx.AsyncClient(timeout=12) as client:
+    async with httpx.AsyncClient(timeout=25) as client:
         resp = await client.post(
             "https://api.imgbb.com/1/upload",
             data={"key": IMGBB_API_KEY},
-            files={"image": ("thumb.webp", io.BytesIO(webp_bytes), "image/webp")}
+            files={"image": ("thumb.jpg", io.BytesIO(img_bytes), "image/jpeg")}
         )
         data = resp.json()
         if not data.get("success") or "data" not in data:
-            raise RuntimeError("ImgBB upload failed")
+            raise RuntimeError("ImgBB upload failed or rate-limited")
         return data["data"]["url"]
+
+async def upload_to_catbox(img_bytes: bytes) -> str:
+    async with httpx.AsyncClient(timeout=30) as client:
+        data = {"reqtype": "fileupload"}
+        files = {"fileToUpload": ("thumb.jpg", io.BytesIO(img_bytes), "image/jpeg")}
+        resp = await client.post("https://catbox.moe/user/api.php", data=data, files=files)
+        res_text = resp.text.strip()
+        if resp.status_code == 200 and res_text.startswith("http"):
+            return res_text
+        raise RuntimeError(f"Catbox error: {res_text[:80]}")
+
+async def upload_to_any_cdn(img_bytes: bytes) -> str:
+    if IMGBB_API_KEY:
+        try:
+            return await upload_webp_to_imgbb(img_bytes)
+        except Exception as e:
+            print(f"[CDN Failover] ImgBB error: {e}. Switching to Catbox Backup...")
+
+    try:
+        return await upload_to_catbox(img_bytes)
+    except Exception as e:
+        print(f"[CDN Failover] Catbox error: {e}")
+        raise RuntimeError("All external image servers are currently busy. Will auto-heal soon.")
 
 async def process_and_upload_thumb(file_id: str) -> str:
     file = await bot.get_file(file_id)
     bio = io.BytesIO()
     await bot.download_file(file.file_path, bio)
-    webp_bytes = await asyncio.to_thread(process_image_bytes_to_webp, bio.getvalue())
-    return await upload_webp_to_imgbb(webp_bytes)
+    processed_bytes = await asyncio.to_thread(process_image_bytes_to_webp, bio.getvalue())
+    return await upload_to_any_cdn(processed_bytes)
 
+# ---------------- BULLETPROOF NOTIFICATION DISPATCHER (SYNTAX-SAFE) ----------------
 async def send_channel_notification(video_doc: dict):
     cfg = await get_cached_settings()
-    notif_ch = cfg.get("notification_channel_id")
+    notif_ch = str(cfg.get("notification_channel_id", "")).strip()
     if not notif_ch:
         return
+
+    target_channel = int(notif_ch) if (notif_ch.startswith("-100") or notif_ch.lstrip("-").isdigit()) else notif_ch
+
     vid_id = str(video_doc["_id"])
     s_num = video_doc.get("serial_num", 0)
     s_tag = f"#{s_num:02d} • " if s_num else ""
     parts = video_doc.get("parts", [])
     parts_count = len(parts)
     ctype = video_doc.get("content_type", "video")
-    cat_name = video_doc.get("category_name", "")
+
+    safe_title = html.escape(str(video_doc.get("title", "Untitled Movie")))
+    raw_title = str(video_doc.get("title", "Untitled Movie"))
+
+    cat_name = html.escape(str(video_doc.get("category_name", "")))
     cat_line = f"📂 <b>Category:</b> {cat_name}\n" if cat_name else ""
 
     if ctype == "movie":
-        quals = list(dict.fromkeys(p.get("quality") for p in parts if p.get("quality")))
+        quals = [html.escape(str(q)) for q in dict.fromkeys(p.get("quality") for p in parts if p.get("quality"))]
         info_line = f"🎞️ <b>Quality:</b> {' • '.join(quals) if quals else f'{parts_count:02d} Files'}\n"
     elif ctype == "series":
         seasons = sorted({p.get("season", 0) for p in parts if p.get("season", 0) > 0})
@@ -928,35 +960,89 @@ async def send_channel_notification(video_doc: dict):
     else:
         info_line = f"🎞️ <b>Total Parts:</b> {parts_count:02d}\n"
 
-    caption = (
-        f"🎬 <b>{s_tag}{video_doc['title']}</b>\n\n"
+    caption_html = (
+        f"🎬 <b>{s_tag}{safe_title}</b>\n\n"
         f"{cat_line}{info_line}"
         f"🔥 <b>Status:</b> New Upload"
     )
+
+    plain_cat_name = str(video_doc.get("category_name", "")).strip()
+    plain_cat_line = f"📂 Category: {plain_cat_name}\n" if plain_cat_name else ""
+    caption_plain = (
+        f"🎬 {s_tag}{raw_title}\n\n"
+        f"{plain_cat_line}"
+        f"🔥 Status: New Upload"
+    )
+
+    global BOT_USERNAME
+    if not BOT_USERNAME:
+        try:
+            me = await bot.get_me()
+            BOT_USERNAME = me.username or ""
+        except Exception:
+            pass
+
     buttons = [[
         InlineKeyboardButton(
             text=cfg.get("watch_btn_text", "🟢 Watch Now"),
             url=f"https://t.me/{BOT_USERNAME}?start=vid_{vid_id}"
         )
     ]]
-    if cfg.get("tutorial_btn_url"):
+    if cfg.get("tutorial_btn_url") and str(cfg["tutorial_btn_url"]).strip().startswith("http"):
         buttons.append([InlineKeyboardButton(
             text=cfg.get("tutorial_btn_text", "🟡 কিভাবে ভিডিও দেখবেন?"),
-            url=cfg["tutorial_btn_url"]
+            url=str(cfg["tutorial_btn_url"]).strip()
         )])
-    if cfg.get("custom_btn_url"):
+    if cfg.get("custom_btn_url") and str(cfg["custom_btn_url"]).strip().startswith("http"):
         buttons.append([InlineKeyboardButton(
             text=cfg.get("custom_btn_text", "🔵 আমাদের চ্যানেলে জয়েন করুন"),
-            url=cfg["custom_btn_url"]
+            url=str(cfg["custom_btn_url"]).strip()
         )])
     kb = InlineKeyboardMarkup(inline_keyboard=buttons)
-    try:
-        if video_doc.get("thumbnail"):
-            await bot.send_photo(int(notif_ch), photo=video_doc["thumbnail"], caption=caption, parse_mode="HTML", reply_markup=kb)
-        else:
-            await bot.send_message(int(notif_ch), text=caption, parse_mode="HTML", reply_markup=kb)
-    except Exception as e:
-        print("Notification Error:", e)
+
+    photo_candidates = []
+    if video_doc.get("thumb_file_id"):
+        photo_candidates.append(video_doc["thumb_file_id"])
+    if video_doc.get("thumbnail"):
+        photo_candidates.append(video_doc["thumbnail"])
+
+    sent_success = False
+
+    for photo_src in photo_candidates:
+        try:
+            await bot.send_photo(
+                chat_id=target_channel,
+                photo=photo_src,
+                caption=caption_html,
+                parse_mode="HTML",
+                reply_markup=kb
+            )
+            sent_success = True
+            break
+        except Exception as e_p:
+            print(f"[Notif Warning] Photo send failed ({e_p}). Trying alternate...")
+
+    if not sent_success:
+        try:
+            await bot.send_message(
+                chat_id=target_channel,
+                text=caption_html,
+                parse_mode="HTML",
+                reply_markup=kb
+            )
+            sent_success = True
+        except Exception as e_txt:
+            print(f"[Notif Warning] HTML Text message failed: {e_txt}. Sending as plain text...")
+            try:
+                await bot.send_message(
+                    chat_id=target_channel,
+                    text=caption_plain,
+                    parse_mode=None,
+                    reply_markup=kb
+                )
+                sent_success = True
+            except Exception as e_crit:
+                print(f"[Notif Critical Error] All notification attempts failed: {e_crit}")
 
 # BOT-02: Preserve original upload date on auto repost
 async def repost_video_doc(vid: dict, now: datetime):
@@ -1006,7 +1092,7 @@ async def get_missing_channels(uid: int, cfg: dict) -> list:
                 if not url:
                     try:
                         url = await bot.export_chat_invite_link(target)
-                    except:
+                    except Exception:
                         url = f"https://t.me/{BOT_USERNAME}"
                 missing.append({"id": ch_id, "name": chat.title or "আমাদের চ্যানেল", "url": url})
         except Exception:
@@ -1016,6 +1102,9 @@ async def get_missing_channels(uid: int, cfg: dict) -> list:
 async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
     vid_id = str(vid["_id"])
     part_label = f"Season {part['season']:02d} • {part['title']}" if (part.get("season") and not part.get("is_season_complete")) else part["title"]
+    safe_v_title = html.escape(str(vid.get("title", "")))
+    safe_p_label = html.escape(str(part_label))
+
     missing = await get_missing_channels(uid, cfg)
     if missing:
         btns = [[InlineKeyboardButton(text=f"🔵 {ch['name']} (Join)", url=ch["url"])] for ch in missing]
@@ -1023,12 +1112,13 @@ async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
         kb = InlineKeyboardMarkup(inline_keyboard=btns)
         cap = (
             f"🎬 <b>আপনার ভিডিওটি আনলক হয়েছে!</b>\n"
-            f"🎞️ <b>{vid['title']} - {part_label}</b>\n\n"
+            f"🎞️ <b>{safe_v_title} - {safe_p_label}</b>\n\n"
             f"🔒 ভিডিওটি পেতে নিচের চ্যানেলে জয়েন করে <b>জয়েন করেছি</b> বাটনে ক্লিক করুন 👇"
         )
+        photo_to_send = vid.get("thumb_file_id") or vid.get("thumbnail")
         try:
-            if vid.get("thumbnail"):
-                sent = await bot.send_photo(uid, photo=vid["thumbnail"], caption=cap, parse_mode="HTML", reply_markup=kb)
+            if photo_to_send:
+                sent = await bot.send_photo(uid, photo=photo_to_send, caption=cap, parse_mode="HTML", reply_markup=kb)
             else:
                 sent = await bot.send_message(uid, text=cap, parse_mode="HTML", reply_markup=kb)
             await log_bot_msg(uid, sent.message_id)
@@ -1054,7 +1144,7 @@ async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
             next_lbl = f"🟡 পরের পার্ট ({next_p['title']})"
         dm_btns.append([InlineKeyboardButton(text=next_lbl, web_app=WebAppInfo(url=f"{MINI_APP_URL}?vid={vid_id}"))])
     kb = InlineKeyboardMarkup(inline_keyboard=dm_btns)
-    cap = f"🎬 <b>{vid['title']}</b>\n🎞️ <b>{part_label}</b>{warn_txt}"
+    cap = f"🎬 <b>{safe_v_title}</b>\n🎞️ <b>{safe_p_label}</b>{warn_txt}"
 
     try:
         sent = await bot.copy_message(
@@ -1123,14 +1213,14 @@ async def cmd_start(message: types.Message, state: FSMContext):
             r_id = int(parts[1])
             if r_id != uid:
                 ref_by = r_id
-        except:
+        except Exception:
             pass
     elif payload.startswith("ref_"):
         try:
             r_id = int(payload.replace("ref_", ""))
             if r_id != uid:
                 ref_by = r_id
-        except:
+        except Exception:
             pass
     elif payload.startswith("vid_"):
         target_vid_id = payload.replace("vid_", "")
@@ -1182,13 +1272,15 @@ async def cmd_start(message: types.Message, state: FSMContext):
         vid = await videos_col.find_one({"_id": ObjectId(target_vid_id), "is_published": {"$ne": False}})
         if vid:
             kb = build_start_keyboard(cfg, vid_id=target_vid_id)
+            safe_title = html.escape(str(vid.get("title", "")))
             cap = (
-                f"🎬 <b>{vid['title']}</b>\n"
+                f"🎬 <b>{safe_title}</b>\n"
                 f"🎞️ <b>মোট ফাইল:</b> {len(vid.get('parts', [])):02d}\n\n"
                 f"👇 নিচের <b>Watch Now</b> বাটনে ক্লিক করে ভিডিওটি দেখুন:"
             )
-            if vid.get("thumbnail"):
-                sent = await message.answer_photo(vid["thumbnail"], caption=cap, parse_mode="HTML", reply_markup=kb)
+            photo_to_send = vid.get("thumb_file_id") or vid.get("thumbnail")
+            if photo_to_send:
+                sent = await message.answer_photo(photo_to_send, caption=cap, parse_mode="HTML", reply_markup=kb)
             else:
                 sent = await message.answer(cap, parse_mode="HTML", reply_markup=kb)
             await log_bot_msg(uid, sent.message_id)
@@ -1198,8 +1290,8 @@ async def cmd_start(message: types.Message, state: FSMContext):
     kb = build_start_keyboard(cfg)
     bonus_note = f"\n🎁 ওয়েলকাম গিফট হিসেবে আপনি পেয়েছেন <b>+{welcome_bonus} কয়েন</b>!" if (not existing and welcome_bonus > 0) else ""
     sent = await message.answer(
-        f"👋 স্বাগতম <b>{message.from_user.first_name}</b>!{bonus_note}\n\n"
-        f"✨ <b>{app_name}</b>-এ আপনাকে স্বাগতম। নিচের বাটনে ক্লিক করে ভিডিও দেখুন 👇",
+        f"👋 স্বাগতম <b>{html.escape(message.from_user.first_name)}</b>!{bonus_note}\n\n"
+        f"✨ <b>{html.escape(app_name)}</b>-এ আপনাকে স্বাগতম। নিচের বাটনে ক্লিক করে ভিডিও দেখুন 👇",
         parse_mode="HTML", reply_markup=kb
     )
     await log_bot_msg(uid, sent.message_id)
@@ -1221,7 +1313,7 @@ async def cb_verify_fj(call: types.CallbackQuery):
         return
     try:
         await call.message.delete()
-    except:
+    except Exception:
         pass
     await deliver_or_force_join(uid, vid, part, cfg)
     await safe_call_answer(call, "✅ ভেরিফাই সফল!")
@@ -1251,7 +1343,7 @@ async def cb_sup_reply(call: types.CallbackQuery, state: FSMContext):
     target_uid = int(call.data.replace("sup_reply_", ""))
     await state.set_state(SupportReplyState.waiting_reply)
     await state.update_data(reply_uid=target_uid)
-    await call.message.reply(f"✍️ ইউজার <code>{target_uid}</code>-কে পাঠানোর জন্য উত্তর লিখুন:", parse_mode="HTML")
+    await call.message.reply(f"✏️ ইউজার <code>{target_uid}</code>-কে পাঠানোর জন্য উত্তর লিখুন:", parse_mode="HTML")
     await safe_call_answer(call)
 
 @dp.message(SupportReplyState.waiting_reply)
@@ -1266,13 +1358,13 @@ async def handle_admin_support_reply(message: types.Message, state: FSMContext):
             await bot.send_photo(
                 target_uid,
                 photo=message.photo[-1].file_id,
-                caption=f"💬 <b>সাপোর্ট উত্তর:</b>\n\n{message.caption or ''}",
+                caption=f"💬 <b>সাপোর্ট উত্তর:</b>\n\n{html.escape(message.caption or '')}",
                 parse_mode="HTML"
             )
         else:
             await bot.send_message(
                 target_uid,
-                text=f"💬 <b>সাপোর্ট উত্তর:</b>\n\n{message.text or ''}",
+                text=f"💬 <b>সাপোর্ট উত্তর:</b>\n\n{html.escape(message.text or '')}",
                 parse_mode="HTML"
             )
         await message.reply("✅ উত্তর ইউজারের কাছে পাঠানো হয়েছে!")
@@ -1291,7 +1383,7 @@ def is_video_message(m: types.Message) -> bool:
 async def handle_admin_video(message: types.Message, state: FSMContext):
     if message.from_user.id not in ADMIN_IDS:
         try: await message.delete()
-        except: pass
+        except Exception: pass
         return
 
     media = message.video or message.document
@@ -1338,7 +1430,7 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
                         summary = " • ".join(p["title"] for p in parts)
                         note = "♻️ ডুপ্লিকেট কোয়ালিটি রিপ্লেস হয়েছে!" if replaced else "✅ যুক্ত হয়েছে!"
                         await message.reply(
-                            f"{note}\n🎬 <b>{action_lbl}</b>\n\nবর্তমান কোয়ালিটি লিস্ট:\n<b>{summary}</b>",
+                            f"{note}\n🎬 <b>{html.escape(action_lbl)}</b>\n\nবর্তমান কোয়ালিটি লিস্ট:\n<b>{html.escape(summary)}</b>",
                             parse_mode="HTML", reply_markup=kb
                         )
                         return
@@ -1355,7 +1447,7 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
                         clear_feed_cache()
                         kb = build_publish_keyboard(vid_id_str, is_published=is_pub, content_type="series", series_mode=s_mode, cur_season=next_season)
                         await message.reply(
-                            f"✅ <b>{action_lbl}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান অথবা নিচের বাটনে চাপুন 👇",
+                            f"✅ <b>{html.escape(action_lbl)}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান অথবা নিচের বাটনে চাপুন 👇",
                             parse_mode="HTML", reply_markup=kb
                         )
                         return
@@ -1370,7 +1462,7 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
                     clear_feed_cache()
                     kb = build_publish_keyboard(vid_id_str, is_published=is_pub, content_type=ctype)
                     await message.reply(
-                        f"✅ <b>{clean_item['title']}</b> যুক্ত হয়েছে! আরও ফাইল থাকলে পাঠান 👇",
+                        f"✅ <b>{html.escape(clean_item['title'])}</b> যুক্ত হয়েছে! আরও ফাইল থাকলে পাঠান 👇",
                         parse_mode="HTML", reply_markup=kb
                     )
                     return
@@ -1439,7 +1531,7 @@ async def cb_up_category(call: types.CallbackQuery, state: FSMContext):
 async def cb_skip_thumb(call: types.CallbackQuery, state: FSMContext):
     await state.update_data(thumbnail="", thumb_file_id="", thumb_msg_id=None)
     await state.set_state(UploadState.waiting_title)
-    await call.message.edit_text("✍️ এখন মুভি/ভিডিওটির <b>Title</b> লিখুন (ইংলিশে):", parse_mode="HTML")
+    await call.message.edit_text("✏️ এখন মুভি/ভিডিওটির <b>Title</b> লিখুন (ইংলিশে):", parse_mode="HTML")
     await safe_call_answer(call)
 
 @dp.message(UploadState.waiting_thumb, F.photo | F.document)
@@ -1458,10 +1550,10 @@ async def handle_thumb(message: types.Message, state: FSMContext):
         await message.reply("⚠️ এটি ছবির ফাইল নয়! অনুগ্রহ করে একটি ছবি পাঠান অথবা Skip চাপুন।", reply_markup=kb)
         return
 
-    wait_msg = await message.reply("⏳ Thumbnail প্রসেসিং ও সেভ হচ্ছে...")
+    wait_msg = await message.reply("⏳ Thumbnail প্রসেসিং ও ডুয়াল সার্ভারে সেভ হচ্ছে...")
     try:
         thumb_url = await process_and_upload_thumb(raw_file_id)
-    except Exception as e:
+    except Exception:
         thumb_url = ""
 
     thumb_msg_id = None
@@ -1483,8 +1575,8 @@ async def handle_thumb(message: types.Message, state: FSMContext):
 
     await state.update_data(thumbnail=thumb_url, thumb_file_id=raw_file_id, thumb_msg_id=thumb_msg_id)
     await state.set_state(UploadState.waiting_title)
-    status_txt = "✅ Thumbnail সেভ হয়েছে!" if thumb_url else "⚠️ ImgBB সাময়িক ব্যস্ত (ব্যাকআপ সেভ হয়েছে)!"
-    next_txt = f"{status_txt}\n\n✍️ এখন মুভি/ভিডিওটির <b>Title</b> লিখুন:"
+    status_txt = "✅ Thumbnail ডুয়াল সার্ভারে সেভ হয়েছে!" if thumb_url else "⚠️ এক্সটার্নাল সার্ভার ব্যস্ত (টেলিগ্রাম ব্যাকআপ ১০০% সেভ আছে, অটো-হিল হবে)!"
+    next_txt = f"{status_txt}\n\n✏️ এখন মুভি/ভিডিওটির <b>Title</b> লিখুন:"
     try:
         await wait_msg.edit_text(next_txt, parse_mode="HTML")
     except Exception:
@@ -1560,8 +1652,8 @@ async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num:
     kb = build_publish_keyboard(vid_id, is_published=False, content_type=ctype, series_mode=series_mode, cur_season=cur_s)
     parts_preview = " • ".join(p["title"] for p in final_parts[:5])
     msg_txt = (
-        f"✅ <b>#{next_serial:02d} {doc['title']}</b> সেভ হয়েছে!\n"
-        f"🎞️ <b>যুক্ত হয়েছে:</b> {parts_preview}\n\n"
+        f"✅ <b>#{next_serial:02d} {html.escape(doc['title'])}</b> সেভ হয়েছে!\n"
+        f"🎞️ <b>যুক্ত হয়েছে:</b> {html.escape(parts_preview)}\n\n"
         f"আরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটন থেকে <b>এখনই পাবলিশ</b> অথবা <b>⏰ শিডিউল</b> করুন 👇"
     )
     if edit_mode:
@@ -1692,7 +1784,7 @@ async def cb_up_old_paginated(call: types.CallbackQuery, state: FSMContext):
 
     btns.append([InlineKeyboardButton(text="🔍 নাম বা #সিরিয়াল দিয়ে খুঁজুন", callback_data="up_old_search_prompt")])
     await state.set_state(UploadState.waiting_existing_select)
-    
+
     txt = f"📂 <b>কোন মুভি/সিরিজে যোগ করবেন?</b> (পেজ {page_num + 1} / {max(1, (total_vids + PAGE_SIZE - 1) // PAGE_SIZE)})\nনিচ থেকে বেছে নিন অথবা সার্চ করুন 👇"
     await call.message.edit_text(txt, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
     await safe_call_answer(call)
@@ -1716,7 +1808,7 @@ async def handle_old_search_query(message: types.Message, state: FSMContext):
         return
     raw = message.text.strip()
     q_num = raw.lstrip("#").strip()
-    
+
     if q_num.isdigit():
         q_cond = {"$or": [{"serial_num": int(q_num)}, {"title": {"$regex": re.escape(raw), "$options": "i"}}]}
     else:
@@ -1728,7 +1820,7 @@ async def handle_old_search_query(message: types.Message, state: FSMContext):
             [InlineKeyboardButton(text="🔄 আবার সার্চ করুন", callback_data="up_old_search_prompt")],
             [InlineKeyboardButton(text="← পেজ লিস্টে ফিরে যান", callback_data="up_old_pg_0")]
         ])
-        await message.reply(f"❌ <b>'{raw}'</b> নামে কোনো মুভি/ভিডিও পাওয়া যায়নি!", parse_mode="HTML", reply_markup=kb)
+        await message.reply(f"❌ <b>'{html.escape(raw)}'</b> নামে কোনো মুভি/ভিডিও পাওয়া যায়নি!", parse_mode="HTML", reply_markup=kb)
         return
 
     btns = []
@@ -1738,7 +1830,7 @@ async def handle_old_search_query(message: types.Message, state: FSMContext):
     btns.append([InlineKeyboardButton(text="🔄 অন্য নাম খুঁজুন", callback_data="up_old_search_prompt")])
 
     await state.set_state(UploadState.waiting_existing_select)
-    await message.reply(f"🔍 <b>'{raw}'-এর সার্চ রেজাল্ট ({len(matched)} টি):</b>\nযেটিতে ফাইল যোগ করবেন সেটিতে চাপুন 👇", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
+    await message.reply(f"🔍 <b>'{html.escape(raw)}'-এর সার্চ রেজাল্ট ({len(matched)} টি):</b>\nযেটিতে ফাইল যোগ করবেন সেটিতে চাপুন 👇", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
 
 @dp.callback_query(F.data.startswith("selvid_"))
 async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
@@ -1793,7 +1885,7 @@ async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
 
     kb = build_publish_keyboard(vid_id, is_published=is_pub, content_type=ctype, series_mode=s_mode, cur_season=cur_s)
     await call.message.edit_text(
-        f"✅ <b>{vid['title']}</b>-এ <b>{', '.join(added_labels)}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটনে চাপুন:",
+        f"✅ <b>{html.escape(vid['title'])}</b>-এ <b>{html.escape(', '.join(added_labels))}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটনে চাপুন:",
         parse_mode="HTML", reply_markup=kb
     )
     await safe_call_answer(call)
@@ -1892,7 +1984,7 @@ async def auto_delete_worker():
             for item in expired:
                 try:
                     await bot.delete_message(item["chat_id"], item["message_id"])
-                except:
+                except Exception:
                     pass
                 await bot_msgs_col.delete_one({"_id": item["_id"]})
         except Exception as e:
@@ -1950,6 +2042,40 @@ async def auto_repost_worker():
             print("AutoRepost Error:", e)
         await asyncio.sleep(900)
 
+async def auto_thumb_healer_worker():
+    # Smart Self-Healing for Movie & Series Posters
+    await asyncio.sleep(45)
+    while True:
+        try:
+            query = {
+                "$or": [
+                    {"thumbnail": ""},
+                    {"thumbnail": {"$exists": False}},
+                    {"thumbnail": {"$regex": "placeholder", "$options": "i"}}
+                ],
+                "thumb_file_id": {"$exists": True, "$ne": ""}
+            }
+            broken_vids = await videos_col.find(query).limit(3).to_list(3)
+            for vid in broken_vids:
+                fid = vid.get("thumb_file_id")
+                if not fid:
+                    continue
+                try:
+                    new_thumb_url = await process_and_upload_thumb(fid)
+                    if new_thumb_url:
+                        await videos_col.update_one(
+                            {"_id": vid["_id"]},
+                            {"$set": {"thumbnail": new_thumb_url}}
+                        )
+                        clear_feed_cache()
+                        print(f"[Auto-Healer] Healed poster for #{vid.get('serial_num', 0)}: {vid.get('title', '')[:30]}")
+                except Exception as ex:
+                    print(f"[Auto-Healer] Retry failed for #{vid.get('serial_num', 0)}: {ex}")
+                await asyncio.sleep(2)
+        except Exception as e:
+            print(f"[Auto-Healer Worker Error]: {e}")
+        await asyncio.sleep(600)
+
 async def keep_alive_worker():
     await asyncio.sleep(30)
     while True:
@@ -1978,8 +2104,9 @@ async def lifespan(app: FastAPI):
         t_clean = asyncio.create_task(auto_delete_worker())
         t_sched = asyncio.create_task(scheduled_publish_worker())
         t_repost = asyncio.create_task(auto_repost_worker())
+        t_healer = asyncio.create_task(auto_thumb_healer_worker())
         t_ping = asyncio.create_task(keep_alive_worker())
-        tasks.extend([t_poll, t_clean, t_sched, t_repost, t_ping])
+        tasks.extend([t_poll, t_clean, t_sched, t_repost, t_healer, t_ping])
         await asyncio.gather(*tasks, return_exceptions=True)
 
     sup_task = asyncio.create_task(bot_supervisor())
@@ -2348,6 +2475,27 @@ async def api_video_detail(vid_id: str, x_init_data: str = Header("")):
         "ad_all_progress": ad_all_prog, "parts": parts
     }
 
+@app.post("/api/video/{vid_id}/reload-thumb")
+async def api_reload_thumb(vid_id: str, x_init_data: str = Header("")):
+    tg_user = verify_telegram_init_data(x_init_data)
+    if tg_user["id"] not in ADMIN_IDS:
+        raise HTTPException(403, "Unauthorized")
+    if not ObjectId.is_valid(vid_id):
+        raise HTTPException(400, "Invalid video ID")
+    vid = await videos_col.find_one({"_id": ObjectId(vid_id)})
+    if not vid:
+        raise HTTPException(404, "Video not found")
+    fid = vid.get("thumb_file_id")
+    if not fid:
+        raise HTTPException(400, "এই থাম্বনেইলের ব্যাকআপ নেই!")
+    try:
+        new_url = await process_and_upload_thumb(fid)
+    except Exception:
+        raise HTTPException(502, "ইমেজ সার্ভার ব্যর্থ হয়েছে! একটু পর আবার চেষ্টা করুন।")
+    await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$set": {"thumbnail": new_url}})
+    clear_feed_cache()
+    return {"ok": True, "thumbnail": new_url}
+
 @app.get("/api/live-activity")
 async def api_live_activity():
     if ACTIVITY_CACHE["data"] is not None and time.time() < ACTIVITY_CACHE["expires"]:
@@ -2505,7 +2653,7 @@ async def api_checkin(request: Request):
     user = await users_col.find_one({"user_id": uid})
     now = datetime.now(timezone.utc)
     if user.get("last_checkin") and (now - user["last_checkin"].replace(tzinfo=timezone.utc)).total_seconds() < 86400:
-        raise HTTPException(400, "আজকের চেক-ইন ইতিমধ্যে নেওয়া হয়েছে!")
+        raise HTTPException(400, "আজকের চেক-ইন ইতিমধ্যেই নেওয়া হয়েছে!")
     reward = (await get_cached_settings()).get("daily_coin_reward", 10)
     await users_col.update_one({"user_id": uid}, {"$inc": {"coins": reward}, "$set": {"last_checkin": now}})
     return {"coins": user.get("coins", 0) + reward, "reward": reward}
@@ -2586,7 +2734,7 @@ async def api_support(request: Request):
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="↩️ উত্তর দিন", callback_data=f"sup_reply_{uid}")
     ]])
-    header = f"💬 <b>সাপোর্ট মেসেজ:</b>\n👤 {tg_user.get('first_name', 'User')} (<code>{uid}</code>)\n\n{msg_text}"
+    header = f"💬 <b>সাপোর্ট মেসেজ:</b>\n👤 {html.escape(tg_user.get('first_name', 'User'))} (<code>{uid}</code>)\n\n{html.escape(msg_text)}"
 
     for aid in ADMIN_IDS:
         try:
@@ -2698,7 +2846,7 @@ async def api_chat_mute_user(target_uid: int, x_init_data: str = Header("")):
     await users_col.update_one({"user_id": target_uid}, {"$set": {"chat_muted": True}})
     await chat_col.delete_many({"user_id": target_uid})
     clear_chat_cache()
-    return {"ok": True}
+    return {"muted": True}
 
 @app.post("/api/chat/clear")
 async def api_chat_clear(request: Request):
@@ -2853,8 +3001,6 @@ async def admin_upload_ai_avatar(request: Request, x_admin_pass: str = Header(No
     photo_b64 = body.get("photo_base64", "")
     if not photo_b64 or "," not in photo_b64:
         raise HTTPException(400, "একটি ছবি সিলেক্ট করুন!")
-    if not IMGBB_API_KEY:
-        raise HTTPException(400, "IMGBB_API_KEY সেট নেই!")
     raw_bytes = base64.b64decode(photo_b64.split(",", 1)[1])
     def _resize_av(b):
         im = Image.open(io.BytesIO(b)).convert("RGB")
@@ -2864,9 +3010,9 @@ async def admin_upload_ai_avatar(request: Request, x_admin_pass: str = Header(No
         return o.getvalue()
     webp_av = await asyncio.to_thread(_resize_av, raw_bytes)
     try:
-        url = await upload_webp_to_imgbb(webp_av)
+        url = await upload_to_any_cdn(webp_av)
     except Exception:
-        raise HTTPException(502, "ImgBB আপলোড ব্যর্থ হয়েছে!")
+        raise HTTPException(502, "ইমেজ সার্ভার ব্যর্থ হয়েছে! একটু পর চেষ্টা করুন।")
     await settings_col.update_one({"_id": "global"}, {"$set": {"ai_bot_avatar": url}}, upsert=True)
     SETTINGS_CACHE["data"] = None
     return {"ok": True, "url": url}
@@ -2999,7 +3145,7 @@ async def admin_reload_thumb(vid_id: str, x_admin_pass: str = Header(None)):
     try:
         new_url = await process_and_upload_thumb(fid)
     except Exception:
-        raise HTTPException(502, "ImgBB আপলোড ব্যর্থ!")
+        raise HTTPException(502, "ইমেজ সার্ভার ব্যর্থ হয়েছে! একটু পর আবার চেষ্টা করুন।")
     await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$set": {"thumbnail": new_url}})
     clear_feed_cache()
     return {"ok": True, "thumbnail": new_url}
@@ -3019,9 +3165,9 @@ async def admin_update_thumb(vid_id: str, request: Request, x_admin_pass: str = 
     raw_bytes = base64.b64decode(photo_b64.split(",", 1)[1])
     webp_bytes = await asyncio.to_thread(process_image_bytes_to_webp, raw_bytes)
     try:
-        new_url = await upload_webp_to_imgbb(webp_bytes)
+        new_url = await upload_to_any_cdn(webp_bytes)
     except Exception:
-        raise HTTPException(502, "ImgBB আপলোড ব্যর্থ!")
+        raise HTTPException(502, "ইমেজ সার্ভার আপলোড ব্যর্থ!")
 
     thumb_fid = vid.get("thumb_file_id", "")
     thumb_msg_id = vid.get("thumb_msg_id")
@@ -3085,6 +3231,8 @@ async def admin_toggle_protect(vid_id: str, x_admin_pass: str = Header(None)):
     if not ObjectId.is_valid(vid_id):
         raise HTTPException(400, "Invalid video ID")
     vid = await videos_col.find_one({"_id": ObjectId(vid_id)})
+    if not vid:
+        raise HTTPException(404, "Video not found")
     new_val = not vid.get("protect_content", False)
     await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$set": {"protect_content": new_val}})
     return {"protect": new_val}
