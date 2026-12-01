@@ -440,7 +440,7 @@ async def process_and_upload_thumb(file_id: str) -> str:
     processed_bytes = await asyncio.to_thread(process_image_bytes_to_webp, bio.getvalue())
     return await upload_to_any_cdn(processed_bytes)
 
-# ---------------- BULLETPROOF NOTIFICATION DISPATCHER (MOVIE & SERIES) ----------------
+# ---------------- BULLETPROOF NOTIFICATION DISPATCHER (SYNTAX-SAFE) ----------------
 async def send_channel_notification(video_doc: dict):
     cfg = await get_cached_settings()
     notif_ch = str(cfg.get("notification_channel_id", "")).strip()
@@ -486,9 +486,13 @@ async def send_channel_notification(video_doc: dict):
         f"{cat_line}{info_line}"
         f"🔥 <b>Status:</b> New Upload"
     )
+
+    # Clean pre-computed plain category to avoid f-string syntax error
+    plain_cat_name = str(video_doc.get("category_name", "")).strip()
+    plain_cat_line = f"📂 Category: {plain_cat_name}\n" if plain_cat_name else ""
     caption_plain = (
         f"🎬 {s_tag}{raw_title}\n\n"
-        f"{f'📂 Category: {video_doc.get(\"category_name\", \"\")}\\n' if video_doc.get(\"category_name\") else ''}"
+        f"{plain_cat_line}"
         f"🔥 Status: New Upload"
     )
 
