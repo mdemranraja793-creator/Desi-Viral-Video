@@ -28,9 +28,10 @@
     <header class="flex flex-wrap justify-between items-center gap-3">
       <h1 class="text-2xl font-bold bg-gradient-to-r from-cyan-400 to-purple-400 bg-clip-text text-transparent">⚡ VideoVault Admin</h1>
       <div class="flex flex-wrap items-center gap-2">
-        <button id="chatToggleBtn" onclick="toggleChatEnabled()" class="px-3.5 py-2 rounded-xl bg-cyan-500/20 text-cyan-300 text-xs font-bold border border-cyan-500/40">💬 Live Chat: ON</button>
-        <button id="maintBtn" onclick="toggleMaintenance()" class="px-3.5 py-2 rounded-xl bg-white/10 text-xs font-bold border border-white/10">🚧 Maintenance: OFF</button>
-        <button onclick="loadAll()" class="px-3.5 py-2 rounded-xl bg-white/10 text-xs font-bold">🔄 Refresh</button>
+        <button id="chatToggleBtn" onclick="toggleChatEnabled()" class="px-3 py-2 rounded-xl bg-cyan-500/20 text-cyan-300 text-xs font-bold border border-cyan-500/40">💬 Live Chat: ON</button>
+        <button id="maintBtn" onclick="toggleMaintenance()" class="px-3 py-2 rounded-xl bg-white/10 text-xs font-bold border border-white/10">🚧 Maint: OFF</button>
+        <button onclick="loadAll()" class="px-3 py-2 rounded-xl bg-white/10 text-xs font-bold">🔄 Refresh</button>
+        <button onclick="logout()" class="px-3 py-2 rounded-xl bg-rose-500/20 text-rose-300 text-xs font-bold border border-rose-500/40">🚪 Logout</button>
       </div>
     </header>
 
@@ -106,58 +107,68 @@
       </div>
     </section>
 
-    <!-- ==================== FOLDER 2: CATEGORIES, VIDEOS, SCHEDULE & AUTO-REPOST ==================== -->
+    <!-- ==================== FOLDER 2: VIDEOS, PARTS, SEARCH & REPOST ==================== -->
     <section id="folder-videos" class="hidden space-y-5">
       <!-- Manual Category Manager -->
       <div class="glass p-5 rounded-2xl space-y-3">
-        <h2 class="font-bold text-base text-cyan-400">📂 ম্যানুয়াল ক্যাটাগরি ম্যানেজার (অ্যাপ + বটে অটো দেখাবে)</h2>
-        <p class="text-xs text-gray-400">এখানে ইংলিশে ক্যাটাগরি যোগ করুন। ১৮+ ক্যাটাগরি হলে নিচের টিক চিহ্নটি অন রাখুন—তাহলে সাধারণ হোম পেজে লুকাবে এবং ক্লিকে বাংলায় বয়স যাচাইকরণের পপআপ আসবে।</p>
+        <h2 class="font-bold text-base text-cyan-400">📂 ক্যাটাগরি ম্যানেজার</h2>
         <div class="flex flex-wrap gap-2 items-center text-xs">
-          <input id="catNameInput" placeholder="Category Name (যেমন: Action, Korean, 18+)" class="flex-1 min-w-[180px] px-3 py-2.5 rounded-xl bg-black/40 border border-white/10 text-sm"/>
-          <label class="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-200 font-bold cursor-pointer">
+          <input id="catNameInput" placeholder="Category Name (যেমন: Action, 18+)" class="flex-1 min-w-[180px] px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm"/>
+          <label class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-200 font-bold cursor-pointer">
             <input id="catIs18Input" type="checkbox" class="accent-rose-500" />
-            <span>🔞 18+ পপআপ?</span>
+            <span>🔞 18+?</span>
           </label>
-          <button onclick="addCategory()" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 text-black font-extrabold">+ Add Category</button>
+          <button onclick="addCategory()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 text-black font-extrabold">+ Add</button>
         </div>
         <div id="catAdminList" class="space-y-1.5 pt-1"></div>
       </div>
 
+      <!-- Auto-Repost -->
       <div class="glass p-5 rounded-2xl space-y-3">
         <div class="flex flex-wrap justify-between items-center gap-2">
-          <h2 class="font-bold text-base text-emerald-400">🔁 অটো-রিপোস্ট সিস্টেম (Zero-Bandwidth)</h2>
-          <span class="px-3 py-1 rounded-full bg-white/10 text-xs font-bold text-cyan-300">আজ রিপোস্ট হয়েছে: <b id="stRepostsToday">0</b></span>
+          <h2 class="font-bold text-base text-emerald-400">🔁 অটো-রিপোস্ট সিস্টেম</h2>
+          <span class="px-3 py-1 rounded-full bg-white/10 text-xs font-bold text-cyan-300">আজ রিপোস্ট: <b id="stRepostsToday">0</b></span>
         </div>
-        <p class="text-xs text-gray-400">নির্ধারিত দিনের মধ্যে কোনো ভিডিওতে একটিও ভিউ না আসলে, সেটি অটোমেটিক নতুন রেগুলার পোস্টের মতো একদম ওপরে চলে আসবে ও নোটিফিকেশন চ্যানেলে পোস্ট যাবে।</p>
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
           <div>
             <label class="text-xs text-gray-400">Auto-Repost</label>
             <select id="sAutoRepost" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10">
-              <option value="false">🔴 OFF (বন্ধ)</option>
-              <option value="true">🟢 ON (চালু)</option>
+              <option value="false">🔴 OFF</option>
+              <option value="true">🟢 ON</option>
             </select>
           </div>
           <div>
-            <label class="text-xs text-gray-400">কত দিন ভিউ না থাকলে</label>
+            <label class="text-xs text-gray-400">ভিউ না থাকলে (দিন)</label>
             <input id="sRepostDays" type="number" min="1" value="7" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
           </div>
           <div>
-            <label class="text-xs text-gray-400">দিনে সর্বোচ্চ কয়টি</label>
+            <label class="text-xs text-gray-400">দিনে সর্বোচ্চ</label>
             <input id="sRepostDaily" type="number" min="1" value="2" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
           </div>
           <div>
-            <label class="text-xs text-gray-400">সর্বোচ্চ কয়বার (১ ভিডিও)</label>
+            <label class="text-xs text-gray-400">১ ভিডিও সর্বোচ্চ বার</label>
             <input id="sRepostMax" type="number" min="1" value="2" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
           </div>
         </div>
-        <button onclick="saveRepostSettings()" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-black font-bold text-xs">💾 Save Auto-Repost Settings</button>
+        <button onclick="saveRepostSettings()" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-black font-bold text-xs">💾 Save Repost Settings</button>
       </div>
 
-      <div class="glass p-5 rounded-2xl space-y-3">
+      <!-- Video Management with Search & Filter -->
+      <div class="glass p-5 rounded-2xl space-y-4">
         <div class="flex flex-wrap justify-between items-center gap-2">
-          <h2 class="font-bold text-base text-amber-400">🎬 মুভি/ভিডিও, থাম্বনেইল, শিডিউল ও রিপোস্ট ম্যানেজমেন্ট</h2>
+          <h2 class="font-bold text-base text-amber-400">🎬 ভিডিও ও পার্টস ম্যানেজমেন্ট</h2>
           <button onclick="allowForwardAll()" class="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/30 text-amber-300 text-xs font-bold">🔓 সবগুলোতে Forward ON</button>
         </div>
+
+        <!-- Video Search & Filter Toolbar -->
+        <div class="flex flex-wrap gap-2 items-center">
+          <input id="admSearchInput" oninput="filterAdminVideos()" type="text" placeholder="🔍 নাম বা #সিরিয়াল দিয়ে খুঁজুন..." class="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl bg-black/40 border border-white/10 text-xs focus:outline-none focus:border-cyan-400" />
+          <select id="admCatFilter" onchange="filterAdminVideos()" class="px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-xs text-gray-300">
+            <option value="all">সব ক্যাটাগরি</option>
+          </select>
+          <span id="admVidCount" class="text-xs text-cyan-400 font-bold px-2"></span>
+        </div>
+
         <div id="vidList" class="space-y-2.5"></div>
       </div>
     </section>
@@ -166,10 +177,10 @@
     <section id="folder-chat" class="hidden space-y-5">
       <div class="glass p-5 rounded-2xl space-y-3">
         <div class="flex flex-wrap justify-between items-center gap-2">
-          <h2 class="font-bold text-base text-cyan-400">💬 লাইভ চ্যাট মডারেশন ও রিপ্লাই</h2>
+          <h2 class="font-bold text-base text-cyan-400">💬 লাইভ চ্যাট মডারেশন</h2>
           <div class="flex gap-2">
-            <button onclick="loadAdminChat()" class="px-3 py-1.5 rounded-xl bg-white/10 text-xs font-bold">🔄 Refresh Chat</button>
-            <button onclick="clearAdminChat()" class="px-3 py-1.5 rounded-xl bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-bold">🧹 Clear All Chat</button>
+            <button onclick="loadAdminChat()" class="px-3 py-1.5 rounded-xl bg-white/10 text-xs font-bold">🔄 Refresh</button>
+            <button onclick="clearAdminChat()" class="px-3 py-1.5 rounded-xl bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-bold">🧹 Clear All</button>
           </div>
         </div>
         <div id="adminAiErrBanner" class="hidden p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-300 font-semibold"></div>
@@ -177,13 +188,13 @@
           <p class="text-xs text-gray-400">লোড হচ্ছে...</p>
         </div>
         <div class="flex gap-2">
-          <input id="adminChatInput" onkeydown="if(event.key==='Enter')sendAdminChat()" placeholder="👑 Admin হিসেবে সবার সাথে চ্যাটে কথা বলুন..." class="flex-1 px-3 py-2.5 rounded-xl bg-black/50 border border-white/10 text-sm"/>
-          <button onclick="sendAdminChat()" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 text-black font-bold text-xs">📤 Send as Admin</button>
+          <input id="adminChatInput" onkeydown="if(event.key==='Enter')sendAdminChat()" placeholder="👑 Admin হিসেবে মেসেজ লিখুন..." class="flex-1 px-3 py-2.5 rounded-xl bg-black/50 border border-white/10 text-sm"/>
+          <button onclick="sendAdminChat()" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 text-black font-bold text-xs">📤 Send</button>
         </div>
       </div>
 
       <div class="glass p-5 rounded-2xl space-y-3">
-        <h2 class="font-bold text-base text-purple-400">📩 ইউজারদের মুভি/ভিডিও রিকোয়েস্ট</h2>
+        <h2 class="font-bold text-base text-purple-400">📩 ইউজারদের মুভি রিকোয়েস্ট</h2>
         <div id="reqList" class="space-y-2 max-h-72 overflow-y-auto"></div>
       </div>
     </section>
@@ -192,28 +203,28 @@
     <section id="folder-marketing" class="hidden space-y-5">
       <div class="grid sm:grid-cols-2 gap-4">
         <div class="glass p-5 rounded-2xl space-y-3">
-          <h2 class="font-bold text-base text-pink-400">📢 ইউজার ব্রডকাস্ট (ব্লকড স্কিপ + অটো-ডিলিট)</h2>
+          <h2 class="font-bold text-base text-pink-400">📢 ইউজার ব্রডকাস্ট</h2>
           <input id="bcPhoto" placeholder="ছবির লিংক (ঐচ্ছিক)" class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm"/>
-          <textarea id="bcText" rows="3" placeholder="ব্রডকাস্ট মেসেজ লিখুন (HTML সাপোর্টেড)..." class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm"></textarea>
+          <textarea id="bcText" rows="3" placeholder="ব্রডকাস্ট মেসেজ লিখুন (HTML)..." class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm"></textarea>
           <button onclick="sendBroadcast()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-600 font-bold text-sm">🚀 Send Broadcast</button>
         </div>
 
         <div class="glass p-5 rounded-2xl space-y-3">
           <h2 class="font-bold text-base text-amber-400">🔔 ঘুমন্ত ইউজার ফিরিয়ে আনা (Wake-Up)</h2>
           <div class="flex items-center gap-2 text-xs text-gray-300">
-            <span>কত দিন অ্যাক্টিভ না থাকলে মেসেজ যাবে:</span>
+            <span>কত দিন ইনঅ্যাক্টিভ:</span>
             <input id="wuDays" type="number" value="3" class="w-20 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-sm"/>
           </div>
-          <textarea id="wuText" rows="3" placeholder="ঘুমন্ত ইউজারদের মেসেজ..." class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm">🔥 অনেক দিন পর আমাদের অ্যাপে দারুণ সব নতুন মুভি ও ভিডিও এসেছে! এখনি দেখে নিন 👇</textarea>
-          <button onclick="sendWakeup()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-black font-bold text-sm">🔔 Send Wake-Up Alert</button>
+          <textarea id="wuText" rows="3" class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm">🔥 অনেক দিন পর আমাদের অ্যাপে দারুণ সব নতুন মুভি ও ভিডিও এসেছে! এখনি দেখে নিন 👇</textarea>
+          <button onclick="sendWakeup()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-black font-bold text-sm">🔔 Send Alert</button>
         </div>
       </div>
 
       <div class="grid sm:grid-cols-2 gap-4">
         <div class="glass p-5 rounded-2xl space-y-3">
-          <h2 class="font-bold text-base text-emerald-400">🎯 Earn Coins Task Center</h2>
+          <h2 class="font-bold text-base text-emerald-400">🎯 Task Center</h2>
           <div class="space-y-2 text-xs">
-            <input id="tTitle" placeholder="টাস্কের নাম (যেমন: গ্রুপে জয়েন করুন)" class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
+            <input id="tTitle" placeholder="টাস্কের নাম" class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
             <div class="flex gap-2">
               <input id="tUrl" placeholder="লিংক (https://t.me/...)" class="flex-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
               <input id="tReward" type="number" placeholder="কয়েন" value="15" class="w-20 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
@@ -224,23 +235,23 @@
         </div>
 
         <div class="glass p-5 rounded-2xl space-y-3">
-          <h2 class="font-bold text-base text-amber-400">🏆 সাপ্তাহিক রেফারেল কনটেস্ট</h2>
+          <h2 class="font-bold text-base text-amber-400">🏆 রেফারেল কনটেস্ট</h2>
           <div class="space-y-2 text-xs">
             <label class="text-gray-400">পুরস্কার (Prize Text)</label>
             <input id="sContestPrize" class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
-            <label class="text-gray-400">শেষ তারিখ (যেমন: ৩০ নভেম্বর)</label>
+            <label class="text-gray-400">শেষ তারিখ</label>
             <input id="sContestEnd" class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10"/>
           </div>
           <button onclick="saveSettings()" class="w-full py-2 rounded-xl bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 font-bold text-xs">💾 Save Contest Info</button>
-          <button onclick="resetContest()" class="w-full py-2.5 rounded-xl bg-rose-500/20 border border-rose-500/30 text-rose-300 font-bold text-xs">🔄 নতুন সপ্তাহের জন্য কনটেস্ট রিসেট করুন</button>
+          <button onclick="resetContest()" class="w-full py-2.5 rounded-xl bg-rose-500/20 border border-rose-500/30 text-rose-300 font-bold text-xs">🔄 কনটেস্ট রিসেট করুন</button>
         </div>
       </div>
     </section>
 
-    <!-- ==================== FOLDER 5: ALL SYSTEM SETTINGS ==================== -->
+    <!-- ==================== FOLDER 5: SETTINGS ==================== -->
     <section id="folder-settings" class="hidden space-y-5">
       <div class="glass p-5 rounded-2xl space-y-4">
-        <h2 class="font-bold text-base text-cyan-400">⚙️ বিজ্ঞাপন, ভাইরাল গ্রোথ, চ্যানেল ও সিস্টেম সেটিংস</h2>
+        <h2 class="font-bold text-base text-cyan-400">⚙️ বিজ্ঞাপন, ভাইরাল গ্রোথ ও চ্যানেল সেটিংস</h2>
         <div class="grid sm:grid-cols-2 gap-3 text-sm">
           <div><label class="text-xs text-gray-400">App Name</label><input id="sAppName" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
           <div><label class="text-xs text-gray-400">Welcome Notice</label><input id="sNotice" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
@@ -249,20 +260,20 @@
           <div><label class="text-xs text-gray-400">Unlock Expiry (Hours)</label><input id="sExpiry" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
           <div><label class="text-xs text-gray-400">VIP Price (Coins / 1 Day)</label><input id="sVipPrice" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
           <div><label class="text-xs text-gray-400">Unlock All Parts Price (Coins)</label><input id="sAllPrice" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Ads Needed for All Parts (যেমন: 3)</label><input id="sAdsForAll" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Invites Needed for Auto-VIP (যেমন: 3)</label><input id="sInvitesVip" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Welcome Bonus (নতুন রেফার ইউজারের কয়েন)</label><input id="sWelcomeBonus" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Friend Watch Commission (বন্ধু অ্যাড দেখলে কয়েন)</label><input id="sFriendComm" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Mystery Gift Box (৩ দিনে ১ বার)</label>
+          <div><label class="text-xs text-gray-400">Ads Needed for All Parts</label><input id="sAdsForAll" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Invites Needed for Auto-VIP</label><input id="sInvitesVip" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Welcome Bonus (নতুন রেফার ইউজার)</label><input id="sWelcomeBonus" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Friend Commission (বন্ধু অ্যাড দেখলে)</label><input id="sFriendComm" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Mystery Gift Box</label>
             <select id="sMysteryBox" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10">
-              <option value="true">🟢 ON (চালু)</option>
-              <option value="false">🔴 OFF (বন্ধ)</option>
+              <option value="true">🟢 ON</option>
+              <option value="false">🔴 OFF</option>
             </select>
           </div>
-          <div><label class="text-xs text-gray-400">Daily Free Hour (নির্দিষ্ট সময়ে ফ্রি ড্রপ)</label>
+          <div><label class="text-xs text-gray-400">Daily Free Hour</label>
             <select id="sFreeHourEnable" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10">
-              <option value="false">🔴 OFF (বন্ধ)</option>
-              <option value="true">🟢 ON (চালু)</option>
+              <option value="false">🔴 OFF</option>
+              <option value="true">🟢 ON</option>
             </select>
           </div>
           <div class="grid grid-cols-2 gap-2">
@@ -271,58 +282,55 @@
           </div>
           <div><label class="text-xs text-gray-400">Share to Unlock</label>
             <select id="sShareEnable" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10">
-              <option value="true">🟢 ON (চালু)</option>
-              <option value="false">🔴 OFF (বন্ধ)</option>
+              <option value="true">🟢 ON</option>
+              <option value="false">🔴 OFF</option>
             </select>
           </div>
-          <div><label class="text-xs text-gray-400">Chat Slow Mode (Seconds)</label><input id="sChatSlow" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Chat Slow Mode (Sec)</label><input id="sChatSlow" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
           <div><label class="text-xs text-gray-400">Bot Auto-Delete (Hours)</label><input id="sAutoDel" type="number" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Backup Bot Token (Failover - ঐচ্ছিক)</label><input id="sBackupToken" placeholder="123456:ABC..." class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Backup Bot Token</label><input id="sBackupToken" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
           <div><label class="text-xs text-gray-400">Maintenance Message</label><input id="sMaintMsg" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Notification Channel ID (-100...)</label><input id="sNotifCh" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Notification Channel ID</label><input id="sNotifCh" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
           <div><label class="text-xs text-gray-400">Watch Button Text</label><input id="sWatchTxt" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
           <div><label class="text-xs text-gray-400">Tutorial Button Text</label><input id="sTutTxt" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
           <div><label class="text-xs text-gray-400">Tutorial Video Link</label><input id="sTutUrl" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Custom Channel Button Text (Notification)</label><input id="sCustTxt" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Custom Channel Link (Notification)</label><input id="sCustUrl" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Bot Start: Main Channel Name</label><input id="sMainName" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Bot Start: Main Channel Link</label><input id="sMainUrl" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Bot Start: Request Channel Name</label><input id="sReqName" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
-          <div><label class="text-xs text-gray-400">Bot Start: Request Channel Link</label><input id="sReqUrl" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Custom Button Text</label><input id="sCustTxt" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Custom Button Link</label><input id="sCustUrl" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Main Channel Name</label><input id="sMainName" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Main Channel Link</label><input id="sMainUrl" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Request Channel Name</label><input id="sReqName" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
+          <div><label class="text-xs text-gray-400">Request Channel Link</label><input id="sReqUrl" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10"/></div>
         </div>
 
-        <!-- Simple Mobile-Friendly Banner & Native Ad Controls -->
+        <!-- Banner & Native Ads -->
         <div class="p-4 rounded-2xl bg-black/30 border border-cyan-400/20 space-y-4">
-          <h3 class="text-xs font-extrabold text-cyan-300">📢 ব্যানার ও নেটিভ অ্যাড সেটিংস (অটো-সাইজ, কোনো বক্স ছাড়া)</h3>
-
-          <!-- 1. Normal Banner Ad -->
+          <h3 class="text-xs font-extrabold text-cyan-300">📢 ব্যানার ও নেটিভ অ্যাড সেটিংস</h3>
           <div class="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2.5">
-            <div class="text-xs font-bold text-amber-300">🖼️ ১. নরমাল ব্যানার অ্যাড (যেমন: 320x50)</div>
+            <div class="text-xs font-bold text-amber-300">🖼️ ১. নরমাল ব্যানার অ্যাড (320x50)</div>
             <div>
-              <label class="text-xs text-gray-400">কোথায় দেখাবে</label>
+              <label class="text-xs text-gray-400">প্লেসমেন্ট</label>
               <select id="sBannerPlacement" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-sm">
-                <option value="top_detail">হোমের উপরে + ভিডিও পেজের ভেতরে (Recommended)</option>
-                <option value="top">শুধু হোমের উপরে</option>
-                <option value="detail">শুধু ভিডিও পেজের ভেতরে</option>
+                <option value="top_detail">হোম + ভিডিও পেজে</option>
+                <option value="top">শুধু হোম পেজে</option>
+                <option value="detail">শুধু ভিডিও পেজে</option>
                 <option value="off">বন্ধ (OFF)</option>
               </select>
             </div>
             <div>
-              <label class="text-xs text-gray-400">নরমাল ব্যানার কোড (Adsterra 320x50 বা যেকোনো ব্যানার HTML/Script)</label>
-              <textarea id="sBannerAd" rows="3" placeholder="<script ...></script>" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs font-mono"></textarea>
+              <label class="text-xs text-gray-400">ব্যানার কোড (HTML/Script)</label>
+              <textarea id="sBannerAd" rows="3" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs font-mono"></textarea>
             </div>
           </div>
 
-          <!-- 2. Native Banner Ad -->
           <div class="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2.5">
-            <div class="text-xs font-bold text-emerald-300">✨ ২. নেটিভ ব্যানার অ্যাড (Native Ad)</div>
+            <div class="text-xs font-bold text-emerald-300">✨ ২. নেটিভ ব্যানার অ্যাড</div>
             <div class="grid sm:grid-cols-2 gap-3 text-sm">
               <div>
-                <label class="text-xs text-gray-400">কোথায় দেখাবে</label>
+                <label class="text-xs text-gray-400">প্লেসমেন্ট</label>
                 <select id="sNativePlacement" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10">
-                  <option value="feed">হোমে প্রতি N ভিডিও পরপর (Recommended)</option>
-                  <option value="both">প্রতি N ভিডিও পরপর + ভিডিও পেজের ভেতরে</option>
-                  <option value="detail">শুধু ভিডিও পেজের ভেতরে</option>
+                  <option value="feed">হোমে প্রতি N ভিডিও পরপর</option>
+                  <option value="both">হোম + ভিডিও পেজে</option>
+                  <option value="detail">শুধু ভিডিও পেজে</option>
                   <option value="off">বন্ধ (OFF)</option>
                 </select>
               </div>
@@ -332,25 +340,25 @@
               </div>
             </div>
             <div>
-              <label class="text-xs text-gray-400">নেটিভ অ্যাড কোড (Native HTML / Script এখানে দিন)</label>
-              <textarea id="sNativeAd" rows="3" placeholder="<script ...></script><div id='container-...'></div>" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs font-mono"></textarea>
+              <label class="text-xs text-gray-400">নেটিভ অ্যাড কোড</label>
+              <textarea id="sNativeAd" rows="3" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs font-mono"></textarea>
             </div>
           </div>
         </div>
 
-        <!-- Smart AI Live Chat & Search Settings -->
+        <!-- Groq AI Settings -->
         <div class="p-4 rounded-2xl bg-black/30 border border-pink-400/25 space-y-3">
-          <h3 class="text-xs font-extrabold text-pink-300">🤖 স্মার্ট AI (লাইভ চ্যাট + মুভি সার্চ অ্যাসিস্ট্যান্ট)</h3>
+          <h3 class="text-xs font-extrabold text-pink-300">🤖 স্মার্ট Groq AI সেটিংস</h3>
           <div class="grid sm:grid-cols-2 gap-3 text-sm">
             <div>
               <label class="text-xs text-gray-400">AI চ্যাট বট</label>
               <select id="sAiEnabled" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10">
-                <option value="true">🟢 ON (চালু)</option>
-                <option value="false">🔴 OFF (বন্ধ)</option>
+                <option value="true">🟢 ON</option>
+                <option value="false">🔴 OFF</option>
               </select>
             </div>
             <div>
-              <label class="text-xs text-gray-400">রিপ্লাই বিরতি (কত সেকেন্ড পরপর)</label>
+              <label class="text-xs text-gray-400">বিরতি (সেকেন্ড)</label>
               <input id="sAiCooldown" type="number" min="3" value="8" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10"/>
             </div>
             <div>
@@ -358,43 +366,59 @@
               <input id="sAiName" placeholder="তানহা" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10"/>
             </div>
             <div>
-              <label class="text-xs text-gray-400">কথা বলার ধরন (Style)</label>
+              <label class="text-xs text-gray-400">ধরন (Style)</label>
               <input id="sAiStyle" placeholder="মিষ্টি, মজার ও হালকা রোমান্টিক" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10"/>
             </div>
           </div>
           <div class="space-y-1.5">
-            <label class="text-xs text-gray-400">প্রোফাইল ছবি (লিংক দিন অথবা গ্যালারি থেকে আপলোড করুন)</label>
+            <label class="text-xs text-gray-400">প্রোফাইল ছবি</label>
             <div class="flex items-center gap-2">
               <img id="aiAvatarPreview" src="https://via.placeholder.com/80" class="w-10 h-10 rounded-full object-cover border border-pink-400/40 shrink-0 bg-white/5"/>
-              <input id="sAiAvatar" placeholder="https://i.ibb.co/..." oninput="document.getElementById('aiAvatarPreview').src=this.value||'https://via.placeholder.com/80'" class="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs"/>
+              <input id="sAiAvatar" placeholder="https://..." oninput="document.getElementById('aiAvatarPreview').src=this.value||'https://via.placeholder.com/80'" class="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs"/>
               <button type="button" onclick="pickAiAvatar()" class="px-3 py-2 rounded-xl bg-pink-500/20 border border-pink-400/30 text-pink-300 text-xs font-bold shrink-0">📷 আপলোড</button>
             </div>
           </div>
           <div>
-            <label class="text-xs text-gray-400">Groq API Keys (প্রতি লাইনে একটি করে একাধিক ফ্রি Key দিন — ১টা শেষ হলে অটো পরেরটা চলবে)</label>
-            <textarea id="sGroqKeys" rows="3" placeholder="gsk_xxxxxxxxxxxx&#10;gsk_yyyyyyyyyyyy" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs font-mono"></textarea>
+            <label class="text-xs text-gray-400">Groq API Keys (প্রতি লাইনে একটি)</label>
+            <textarea id="sGroqKeys" rows="3" placeholder="gsk_..." class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs font-mono"></textarea>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button type="button" onclick="testAiChat()" class="px-4 py-2 rounded-xl bg-pink-500/20 border border-pink-400/40 text-pink-200 font-bold text-xs">🧪 AI টেস্ট করুন (আগে Save চাপুন)</button>
+            <button type="button" onclick="testAiChat()" class="px-4 py-2 rounded-xl bg-pink-500/20 border border-pink-400/40 text-pink-200 font-bold text-xs">🧪 AI টেস্ট করুন</button>
             <span id="aiTestResult" class="text-xs text-gray-300 break-all"></span>
           </div>
         </div>
 
         <div>
-          <label class="text-xs text-gray-400">Direct Links (প্রতি লাইনে একটি করে আনলিমিটেড লিংক দিন - র‍্যান্ডমলি ওপেন হবে)</label>
+          <label class="text-xs text-gray-400">Direct Links (প্রতি লাইনে একটি)</label>
           <textarea id="sDirectLinks" rows="3" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm"></textarea>
         </div>
         <div>
-          <label class="text-xs text-gray-400">Force Join Channel IDs (প্রতি লাইনে শুধু Channel ID বা @username দিন — বটকে চ্যানেলে Admin রাখবেন)</label>
-          <textarea id="sForceCh" rows="3" placeholder="-1001234567890&#10;@mychannel" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm font-mono"></textarea>
+          <label class="text-xs text-gray-400">Force Join Channels (প্রতি লাইনে ID বা @username)</label>
+          <textarea id="sForceCh" rows="3" placeholder="-100...&#10;@channel" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-sm font-mono"></textarea>
         </div>
         <button onclick="saveSettings()" class="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-black font-bold text-sm">💾 Save All Settings</button>
       </div>
     </section>
   </div>
 
+  <!-- MANAGE PARTS MODAL -->
+  <div id="partsModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass w-full max-w-lg rounded-2xl p-5 space-y-4 max-h-[85vh] flex flex-col">
+      <div class="flex justify-between items-center border-b border-white/10 pb-2.5">
+        <div>
+          <h3 class="font-bold text-sm text-cyan-400">📑 এপিসোড / কোয়ালিটি লিস্ট</h3>
+          <p id="partsModalTitle" class="text-xs text-gray-300 truncate max-w-xs mt-0.5"></p>
+        </div>
+        <button onclick="closePartsModal()" class="text-gray-400 text-xl font-bold">&times;</button>
+      </div>
+      <div id="partsModalList" class="space-y-2 overflow-y-auto flex-1 pr-1"></div>
+      <button onclick="closePartsModal()" class="w-full py-2 rounded-xl bg-white/10 text-xs font-bold text-gray-300">বন্ধ করুন</button>
+    </div>
+  </div>
+
 <script>
 let PASS = "", statsTimer = null, chatTimer = null, MAINT_MODE = false, CHAT_ENABLED = true, TASKS_ARR = [], CATS_ARR = [], THUMB_EDIT_ID = "";
+let ALL_VIDS_RAW = [];
 const FOLDERS = ["dashboard", "videos", "chat", "marketing", "settings"];
 
 function esc(str) {
@@ -423,9 +447,10 @@ async function admApi(url, method="GET", body=null) {
 }
 
 async function login() {
-  PASS = document.getElementById("adminPass").value;
+  PASS = document.getElementById("adminPass").value.trim();
   try {
     await loadAll();
+    localStorage.setItem("vv_adm_pass", PASS);
     document.getElementById("loginBox").classList.add("hidden");
     document.getElementById("dash").classList.remove("hidden");
     openFolder("dashboard");
@@ -433,8 +458,25 @@ async function login() {
     clearInterval(chatTimer);
     statsTimer = setInterval(refreshStatsOnly, 20000);
     chatTimer = setInterval(loadAdminChat, 6000);
-  } catch { alert("ভুল পাসওয়ার্ড!"); }
+  } catch { 
+    localStorage.removeItem("vv_adm_pass");
+    alert("ভুল পাসওয়ার্ড!"); 
+  }
 }
+
+function logout() {
+  localStorage.removeItem("vv_adm_pass");
+  location.reload();
+}
+
+// Auto Session Login
+window.addEventListener("DOMContentLoaded", () => {
+  const saved = localStorage.getItem("vv_adm_pass");
+  if (saved) {
+    document.getElementById("adminPass").value = saved;
+    login();
+  }
+});
 
 async function refreshStatsOnly() {
   try {
@@ -465,10 +507,10 @@ async function refreshStatsOnly() {
           </div>
           <div class="text-right">
             <span class="text-cyan-400 font-bold">${c.users} ইউজার</span>
-            <span class="text-gray-400 ml-1.5">• ${c.hits_7d} অ্যাক্টিভিটি</span>
+            <span class="text-gray-400 ml-1.5">• ${c.hits_7d} হিট</span>
           </div>
         </div>`).join("")
-      : `<p class="text-xs text-gray-400">ইউজাররা অ্যাপ ওপেন করলেই দেশের তথ্য এখানে দেখাবে।</p>`;
+      : `<p class="text-xs text-gray-400">কোনো ডেটা নেই।</p>`;
 
     document.getElementById("anTopPeak").innerText = st.top_peak_label || "-";
     document.getElementById("anTopCpmPeak").innerText = st.top_cpm_peak_label || "-";
@@ -488,18 +530,18 @@ async function refreshStatsOnly() {
 
 function updateMaintBtn() {
   const btn = document.getElementById("maintBtn");
-  btn.innerText = MAINT_MODE ? "🚧 Maintenance: ON" : "🚧 Maintenance: OFF";
+  btn.innerText = MAINT_MODE ? "🚧 Maint: ON" : "🚧 Maint: OFF";
   btn.className = MAINT_MODE
-    ? "px-3.5 py-2 rounded-xl bg-rose-500/20 text-rose-300 text-xs font-bold border border-rose-500/40"
-    : "px-3.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 text-xs font-bold border border-emerald-500/40";
+    ? "px-3 py-2 rounded-xl bg-rose-500/20 text-rose-300 text-xs font-bold border border-rose-500/40"
+    : "px-3 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 text-xs font-bold border border-emerald-500/40";
 }
 
 function updateChatToggleBtn() {
   const btn = document.getElementById("chatToggleBtn");
   btn.innerText = CHAT_ENABLED ? "💬 Live Chat: ON" : "💬 Live Chat: OFF";
   btn.className = CHAT_ENABLED
-    ? "px-3.5 py-2 rounded-xl bg-cyan-500/20 text-cyan-300 text-xs font-bold border border-cyan-500/40"
-    : "px-3.5 py-2 rounded-xl bg-rose-500/20 text-rose-300 text-xs font-bold border border-rose-500/40";
+    ? "px-3 py-2 rounded-xl bg-cyan-500/20 text-cyan-300 text-xs font-bold border border-cyan-500/40"
+    : "px-3 py-2 rounded-xl bg-rose-500/20 text-rose-300 text-xs font-bold border border-rose-500/40";
 }
 
 async function toggleMaintenance() {
@@ -567,7 +609,7 @@ async function testAiChat() {
   try {
     const res = await admApi("/api/admin/test-ai", "POST");
     if (res.ok) {
-      out.innerText = "✅ কাজ করছে! উত্তর: " + res.reply;
+      out.innerText = "✅ উত্তর: " + res.reply;
       out.className = "text-xs text-emerald-300 font-semibold break-all";
     } else {
       out.innerText = "❌ সমস্যা: " + (res.detail || "Unknown");
@@ -633,7 +675,7 @@ function uploadAiAvatar() {
         const res = await admApi("/api/admin/upload-ai-avatar", "POST", { photo_base64: b64 });
         document.getElementById("sAiAvatar").value = res.url;
         document.getElementById("aiAvatarPreview").src = res.url;
-        alert("✅ AI প্রোফাইল ছবি আপলোড ও সেভ হয়েছে!");
+        alert("✅ AI প্রোফাইল ছবি সেভ হয়েছে!");
       } catch (err) { alert(err.message); }
     };
     img.src = e.target.result;
@@ -644,8 +686,15 @@ function uploadAiAvatar() {
 // ---------------- CATEGORY MANAGER ----------------
 function renderCatAdmin() {
   const box = document.getElementById("catAdminList");
+  const filterSel = document.getElementById("admCatFilter");
+  
+  if (filterSel) {
+    filterSel.innerHTML = `<option value="all">সব ক্যাটাগরি</option>` + 
+      CATS_ARR.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
+  }
+
   if (!CATS_ARR.length) {
-    box.innerHTML = `<p class="text-xs text-gray-400">কোনো ক্যাটাগরি নেই। ওপর থেকে নতুন ক্যাটাগরি যোগ করুন।</p>`;
+    box.innerHTML = `<p class="text-xs text-gray-400">কোনো ক্যাটাগরি নেই। ওপর থেকে যোগ করুন।</p>`;
     return;
   }
   box.innerHTML = CATS_ARR.map((c, i) => `
@@ -653,11 +702,11 @@ function renderCatAdmin() {
       <div class="flex items-center gap-2">
         <span class="px-2 py-0.5 rounded bg-white/10 font-mono text-[10px] text-gray-400">${i + 1}</span>
         <b class="text-sm text-white">${esc(c.name)}</b>
-        ${c.is_18 ? `<span class="px-2 py-0.5 rounded-full bg-rose-500/25 border border-rose-400/40 text-rose-200 text-[10px] font-bold">🔞 18+ Warning ON</span>` : ""}
+        ${c.is_18 ? `<span class="px-2 py-0.5 rounded-full bg-rose-500/25 border border-rose-400/40 text-rose-200 text-[10px] font-bold">🔞 18+ Warning</span>` : ""}
       </div>
       <div class="flex items-center gap-1.5">
-        <button onclick="moveCategory(${i}, -1)" class="px-2 py-1 rounded bg-white/10 text-gray-300" title="ওপরে নিন">▲</button>
-        <button onclick="moveCategory(${i}, 1)" class="px-2 py-1 rounded bg-white/10 text-gray-300" title="নিচে নিন">▼</button>
+        <button onclick="moveCategory(${i}, -1)" class="px-2 py-1 rounded bg-white/10 text-gray-300">▲</button>
+        <button onclick="moveCategory(${i}, 1)" class="px-2 py-1 rounded bg-white/10 text-gray-300">▼</button>
         <button onclick="toggleCategory18(${i})" class="px-2 py-1 rounded ${c.is_18 ? 'bg-rose-500/25 text-rose-200' : 'bg-white/10 text-gray-300'}">${c.is_18 ? '🔞 ON' : '🔞 OFF'}</button>
         <button onclick="removeCategory(${i})" class="px-2 py-1 rounded bg-rose-500/20 text-rose-400">🗑</button>
       </div>
@@ -667,7 +716,7 @@ function renderCatAdmin() {
 async function addCategory() {
   const name = document.getElementById("catNameInput").value.trim();
   const is18 = document.getElementById("catIs18Input").checked;
-  if (!name) return alert("ক্যাটাগরির নাম লিখুন (ইংলিশে)!");
+  if (!name) return alert("ক্যাটাগরির নাম লিখুন!");
   let slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
   if (name.includes("18+")) slug = "18plus";
   if (!slug || CATS_ARR.some(x => x.id === slug)) slug = (slug || "cat") + "_" + Date.now();
@@ -679,7 +728,7 @@ async function addCategory() {
 }
 
 async function removeCategory(idx) {
-  if (!confirm("এই ক্যাটাগরিটি মুছে ফেলবেন?")) return;
+  if (!confirm("ক্যাটাগরিটি মুছে ফেলবেন?")) return;
   CATS_ARR.splice(idx, 1);
   renderCatAdmin();
   await admApi("/api/admin/settings", "POST", { categories: CATS_ARR });
@@ -699,6 +748,109 @@ async function moveCategory(idx, dir) {
   CATS_ARR[newIdx] = tmp;
   renderCatAdmin();
   await admApi("/api/admin/settings", "POST", { categories: CATS_ARR });
+}
+
+// ---------------- VIDEO LIST & CLIENT SEARCH FILTER ----------------
+function filterAdminVideos() {
+  const q = document.getElementById("admSearchInput").value.toLowerCase().trim();
+  const cat = document.getElementById("admCatFilter").value;
+  const qNum = q.replace(/^#/, "");
+
+  const filtered = ALL_VIDS_RAW.filter(v => {
+    const matchCat = (cat === "all") || (v.category === cat) || (v.category_name && v.category_name.toLowerCase() === cat.toLowerCase());
+    const matchSearch = !q || 
+      (v.title && v.title.toLowerCase().includes(q)) || 
+      (qNum && String(v.serial_num) === qNum);
+    return matchCat && matchSearch;
+  });
+
+  document.getElementById("admVidCount").innerText = `(${filtered.length} টি দেখাচ্ছে)`;
+  renderAdminVideoCards(filtered);
+}
+
+function renderAdminVideoCards(vids) {
+  const box = document.getElementById("vidList");
+  if (!vids.length) {
+    box.innerHTML = `<p class="text-xs text-gray-400 text-center py-8">কোনো ভিডিও পাওয়া যায়নি!</p>`;
+    return;
+  }
+  box.innerHTML = vids.map(v => `
+    <div class="p-3.5 rounded-xl bg-black/40 border border-white/5 flex flex-wrap justify-between items-center gap-3 text-xs">
+      <div class="flex items-center gap-3 min-w-0">
+        <img id="admThumb-${v.id}" src="${esc(v.thumbnail || 'https://via.placeholder.com/160x90')}" class="w-16 h-9 rounded-lg object-cover bg-white/5 border border-white/10 shrink-0"/>
+        <div class="space-y-0.5 min-w-0">
+          <div class="truncate"><span class="text-cyan-400 font-bold">${v.serial_num ? `#${String(v.serial_num).padStart(2,'0')} ` : ''}</span><b>${esc(v.title)}</b></div>
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400">
+            <span>(${v.parts_count || v.parts} Files • 👁 ${v.views})</span>
+            ${v.content_type === "movie" ? `<span class="px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 text-[10px] font-bold">🎬 Movie</span>` : (v.content_type === "series" ? `<span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[10px] font-bold">📺 Series</span>` : "")}
+            ${v.category_name ? `<span class="px-1.5 py-0.5 rounded bg-white/10 text-gray-200 text-[10px] font-bold">📂 ${esc(v.category_name)}</span>` : ""}
+            ${v.is_18 ? `<span class="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[10px] font-bold">🔞 18+</span>` : ""}
+            ${v.is_published
+              ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">🟢 Live</span>`
+              : `<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">⏰ ${v.publish_at_bd ? esc(v.publish_at_bd) : 'Draft'}</span>`
+            }
+            ${v.repost_count > 0 ? `<span class="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-bold">🔁 ${v.repost_count}</span>` : ""}
+          </div>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <button onclick="openPartsModal('${v.id}')" class="px-2.5 py-1 rounded-lg bg-teal-500/20 border border-teal-400/30 text-teal-300 font-bold">📑 Parts (${v.parts_count || v.parts})</button>
+        ${v.has_thumb_backup ? `<button onclick="reloadThumbAdmin('${v.id}', this)" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 font-bold">🖼️ Reload</button>` : ""}
+        <button onclick="pickNewThumb('${v.id}')" class="px-2.5 py-1 rounded-lg bg-blue-500/20 text-blue-300 font-bold">📷 Change Thumb</button>
+        ${!v.is_published
+          ? `<button onclick="publishVidNow('${v.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-bold">🚀 Publish</button>`
+          : `<button onclick="repostVidNow('${v.id}')" class="px-2.5 py-1 rounded-lg bg-purple-500/20 text-purple-300 font-bold">🔁 Repost</button>`
+        }
+        <button onclick="toggleProt('${v.id}')" class="px-2.5 py-1 rounded-lg ${v.protect ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'}">
+          ${v.protect ? '🔒 Forward OFF' : '🔓 Forward ON'}
+        </button>
+        <button onclick="delVid('${v.id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-400">🗑 Delete</button>
+      </div>
+    </div>`).join("");
+}
+
+// ---------------- SINGLE EPISODE / PART MANAGER MODAL ----------------
+async function openPartsModal(vidId) {
+  const modal = document.getElementById("partsModal");
+  const listEl = document.getElementById("partsModalList");
+  listEl.innerHTML = `<p class="text-xs text-gray-400 py-6 text-center">পার্টস লোড হচ্ছে...</p>`;
+  modal.classList.remove("hidden");
+
+  try {
+    const vid = await admApi(`/api/admin/video/${vidId}/details`);
+    document.getElementById("partsModalTitle").innerText = `${vid.title} (${vid.parts.length} টি পার্ট)`;
+    
+    if (!vid.parts.length) {
+      listEl.innerHTML = `<p class="text-xs text-gray-400 py-4 text-center">কোনো পার্ট পাওয়া যায়নি।</p>`;
+      return;
+    }
+
+    listEl.innerHTML = vid.parts.map(p => `
+      <div class="p-2.5 rounded-xl bg-black/40 border border-white/5 flex items-center justify-between gap-2 text-xs">
+        <div>
+          <b>${esc(p.title)}</b>
+          <div class="text-[11px] text-gray-400">${p.file_size || p.size || 0} MB ${p.quality ? '• ' + p.quality : ''}</div>
+        </div>
+        <button onclick="deleteSinglePart('${vidId}', ${p.part_num})" class="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-300 text-xs font-bold hover:bg-rose-500/30">🗑️ Delete Part</button>
+      </div>
+    `).join("");
+  } catch (err) {
+    listEl.innerHTML = `<p class="text-xs text-rose-400 py-4 text-center">${err.message}</p>`;
+  }
+}
+
+function closePartsModal() {
+  document.getElementById("partsModal").classList.add("hidden");
+}
+
+async function deleteSinglePart(vidId, partNum) {
+  if (!confirm(`আপনি কি নিশ্চিত যে #${partNum} নম্বর পার্টটি ডিলিট করতে চান?`)) return;
+  try {
+    await admApi(`/api/admin/video/${vidId}/part/${partNum}`, "DELETE");
+    alert("✅ পার্টটি সফলভাবে ডিলিট হয়েছে!");
+    openPartsModal(vidId);
+    loadAll();
+  } catch (e) { alert(e.message); }
 }
 
 async function loadAll() {
@@ -777,43 +929,12 @@ async function loadAll() {
       </div>`).join("")
     : `<p class="text-xs text-gray-400">কোনো নতুন রিকোয়েস্ট নেই।</p>`;
 
-  const vids = await admApi("/api/admin/videos");
-  document.getElementById("vidList").innerHTML = vids.map(v => `
-    <div class="p-3 rounded-xl bg-black/40 flex flex-wrap justify-between items-center gap-3 text-xs">
-      <div class="flex items-center gap-3 min-w-0">
-        <img id="admThumb-${v.id}" src="${esc(v.thumbnail || 'https://via.placeholder.com/160x90')}" class="w-16 h-9 rounded-lg object-cover bg-white/5 border border-white/10 shrink-0"/>
-        <div class="space-y-0.5 min-w-0">
-          <div class="truncate"><span class="text-cyan-400 font-bold">${v.serial_num ? `#${String(v.serial_num).padStart(2,'0')} ` : ''}</span><b>${esc(v.title)}</b></div>
-          <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400">
-            <span>(${v.parts} Files • 👁 ${v.views})</span>
-            ${v.content_type === "movie" ? `<span class="px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 text-[10px] font-bold">🎬 Movie</span>` : (v.content_type === "series" ? `<span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[10px] font-bold">📺 Series</span>` : "")}
-            ${v.category_name ? `<span class="px-1.5 py-0.5 rounded bg-white/10 text-gray-200 text-[10px] font-bold">📂 ${esc(v.category_name)}</span>` : ""}
-            ${v.is_18 ? `<span class="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[10px] font-bold">🔞 18+</span>` : ""}
-            ${v.is_published
-              ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">🟢 Live</span>`
-              : `<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">⏰ ${v.publish_at_bd ? esc(v.publish_at_bd) : 'Draft'}</span>`
-            }
-            ${v.repost_count > 0 ? `<span class="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-bold">🔁 ${v.repost_count}</span>` : ""}
-          </div>
-        </div>
-      </div>
-      <div class="flex flex-wrap gap-1.5">
-        ${v.has_thumb_backup ? `<button onclick="reloadThumbAdmin('${v.id}', this)" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 font-bold">🖼️ Reload</button>` : ""}
-        <button onclick="pickNewThumb('${v.id}')" class="px-2.5 py-1 rounded-lg bg-blue-500/20 text-blue-300 font-bold">📷 Change Thumb</button>
-        ${!v.is_published
-          ? `<button onclick="publishVidNow('${v.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-bold">🚀 Publish Now</button>`
-          : `<button onclick="repostVidNow('${v.id}')" class="px-2.5 py-1 rounded-lg bg-purple-500/20 text-purple-300 font-bold">🔁 Repost</button>`
-        }
-        <button onclick="toggleProt('${v.id}')" class="px-2.5 py-1 rounded-lg ${v.protect ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'}">
-          ${v.protect ? '🔒 Forward OFF' : '🔓 Forward ON'}
-        </button>
-        <button onclick="delVid('${v.id}')" class="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-400">🗑 Delete</button>
-      </div>
-    </div>`).join("");
+  ALL_VIDS_RAW = await admApi("/api/admin/videos");
+  filterAdminVideos();
 }
 
 async function allowForwardAll() {
-  if (!confirm("সব পুরোনো ও নতুন ভিডিওতে ইউজারদের জন্য Forward ON করবেন?")) return;
+  if (!confirm("সব ভিডিওতে ইউজারদের জন্য Forward ON করবেন?")) return;
   await admApi("/api/admin/videos/allow-forward-all", "POST");
   loadAll();
   alert("✅ এখন সব ভিডিও ফরওয়ার্ড করা যাবে!");
@@ -826,7 +947,7 @@ async function reloadThumbAdmin(id, btn) {
     const res = await admApi(`/api/admin/video/${id}/reload-thumb`, "POST");
     const img = document.getElementById(`admThumb-${id}`);
     if (img) img.src = res.thumbnail;
-    alert("✅ Storage Channel থেকে থাম্বনেইল রিলোড হয়েছে!");
+    alert("✅ Storage Channel থেকে থাম্ব রিলোড হয়েছে!");
   } catch (e) { alert(e.message); }
   btn.disabled = false; btn.innerText = orig;
 }
@@ -860,7 +981,7 @@ function uploadAdminNewThumb() {
         const res = await admApi(`/api/admin/video/${vidId}/update-thumb`, "POST", { photo_base64: b64 });
         const preview = document.getElementById(`admThumb-${vidId}`);
         if (preview) preview.src = res.thumbnail;
-        alert("✅ নতুন থাম্বনেইল আপলোড ও Storage Channel-এ ব্যাকআপ হয়েছে!");
+        alert("✅ থাম্বনেইল আপডেট হয়েছে!");
         loadAll();
       } catch (err) { alert(err.message); }
     };
@@ -902,7 +1023,7 @@ async function saveRepostSettings() {
     repost_daily_limit: Math.max(1, Number(document.getElementById("sRepostDaily").value || 2)),
     repost_max_count: Math.max(1, Number(document.getElementById("sRepostMax").value || 2))
   });
-  alert("✅ Auto-Repost সেটিংস সেভ হয়েছে!");
+  alert("✅ Auto-Repost সেভ হয়েছে!");
 }
 
 async function saveSettings() {
@@ -962,7 +1083,7 @@ async function sendBroadcast() {
     photo: document.getElementById("bcPhoto").value.trim(),
     text: document.getElementById("bcText").value
   });
-  alert("🚀 ব্রডকাস্ট শুরু হয়েছে (ব্লকড ইউজার অটো স্কিপ হবে)!");
+  alert("🚀 ব্রডকাস্ট পাঠানো শুরু হয়েছে!");
 }
 
 async function sendWakeup() {
@@ -970,13 +1091,13 @@ async function sendWakeup() {
     days: Number(document.getElementById("wuDays").value || 3),
     text: document.getElementById("wuText").value
   });
-  alert("🔔 ঘুমন্ত ইউজারদের কাছে মেসেজ পাঠানো শুরু হয়েছে!");
+  alert("🔔 ঘুমন্ত ইউজারদের কাছে অ্যালার্ট পাঠানো শুরু হয়েছে!");
 }
 
 async function resetContest() {
-  if (!confirm("সবাইয়ের সাপ্তাহিক রেফারেল পয়েন্ট ০ করে দেবেন?")) return;
+  if (!confirm("সাপ্তাহিক রেফারেল পয়েন্ট ০ করে দেবেন?")) return;
   await admApi("/api/admin/reset-contest", "POST");
-  alert("🏆 নতুন সপ্তাহের জন্য কনটেস্ট রিসেট হয়েছে!");
+  alert("🏆 কনটেস্ট রিসেট হয়েছে!");
 }
 
 async function publishVidNow(id) {
@@ -987,15 +1108,15 @@ async function publishVidNow(id) {
 }
 
 async function repostVidNow(id) {
-  if (!confirm("এই ভিডিওটি নতুন পোস্টের মতো সবার ওপরে ও চ্যানেলে রিপোস্ট করবেন?")) return;
+  if (!confirm("এই ভিডিওটি নোটিফিকেশন চ্যানেলে রিপোস্ট করবেন?")) return;
   await admApi(`/api/admin/video/${id}/repost`, "POST");
   loadAll();
-  alert("🔁 ভিডিওটি সবার ওপরে ও নোটিফিকেশন চ্যানেলে রিপোস্ট হয়েছে!");
+  alert("🔁 ভিডিওটি সবার ওপরে ও চ্যানেলে রিপোস্ট হয়েছে!");
 }
 
 async function delReq(id) { await admApi(`/api/admin/request/${id}`, "DELETE"); loadAll(); }
 async function toggleProt(id) { await admApi(`/api/admin/video/${id}/protect`, "PATCH"); loadAll(); }
-async function delVid(id) { if(confirm("ডিলিট করবেন?")) { await admApi(`/api/admin/video/${id}`, "DELETE"); loadAll(); } }
+async function delVid(id) { if(confirm("ভিডিওটি ডিলিট করবেন?")) { await admApi(`/api/admin/video/${id}`, "DELETE"); loadAll(); } }
 </script>
 </body>
 </html>
