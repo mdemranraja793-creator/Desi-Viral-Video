@@ -368,485 +368,7 @@ def build_publish_keyboard(vid_id: str, is_published: bool = False, content_type
         rows.append([InlineKeyboardButton(text="⏰ শিডিউল করুন (পরে পাবলিশ)", callback_data=f"schedule_upload:{vid_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
-async def log_live_activity(text: str):
-    try:
-        await activity_col.insert_one({"text": text[:120], "created_at": datetime.now(timezone.utc)})
-        ACTIVITY_CACHE["data"] = None
-    except Exception:
-        pass
-
-def get_free_hour_status(cfg: dict) -> dict:
-    if not cfg.get("free_hour_enabled"):
-        return {"enabled": False, "active": False, "left_sec": 0, "next_sec": 0}
-    try:
-        hh, mm = [int(x) for x in str(cfg.get("free_hour_start", "21:00")).split(":")]
-        dur = max(1, int(cfg.get("free_hour_duration", 30)))
-    except Exception:
-        hh, mm, dur = 21, 0, 30
-
-    now_bd = bd_now()
-    start_today = datetime(now_bd.year, now_bd.month, now_bd.day, hh, mm, tzinfo=BD_TZ)
-    end_today = start_today + timedelta(minutes=dur)
-    if start_today <= now_bd < end_today:
-        return {"enabled": True, "active": True, "left_sec": int((end_today - now_bd).total_seconds()), "next_sec": 0}
-    next_start = start_today if now_bd < start_today else (start_today + timedelta(days=1))
-    return {"enabled": True, "active": False, "left_sec": 0, "next_sec": int((next_start - now_bd).total_seconds())}
-
-def contains_forbidden_link(text: str) -> bool:
-    if LINK_PATTERN.search(text):
-        return True
-    digits_only = re.sub(r"[\s\-().+]", "", text)
-    if re.search(r"\d{9,}", digits_only):
-        return True
-    return False
-
-def bd_now() -> datetime:
-    return datetime.now(BD_TZ)
-
-def format_bd_ampm(dt_utc: datetime) -> str:
-    if dt_utc.tzinfo is None:
-        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
-    return dt_utc.astimezone(BD_TZ).strftime("%d %b %Y, %I:%M %p")
-
-def hour_ampm_label(h: int) -> str:
-    if h == 0:
-        return "12 AM"
-    if h < 12:
-        return f"{h} AM"
-    if h == 12:
-        return "12 PM"
-    return f"{h - 12} PM"
-
-def parse_bd_ampm_time(text: str, base_date: date):
-    bn_map = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
-    s = (text or "").translate(bn_map).strip()
-    now_bd = bd_now()
-
-    rel_clean = re.sub(r"(?i)\s*(?:পর|পরে|later|from\s+now)\s*$", "", s).lstrip("+").strip()
-    rel_m = re.match(
-        r"(?i)^(?:(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours|ঘণ্টা|ঘন্টা))?"
-        r"\s*(?:(\d+)\s*(?:m|min|mins|minute|minutes|মি|মিঃ|মিনিট))?$",
-        rel_clean
-    )
-    if rel_clean and rel_m and (rel_m.group(1) or rel_m.group(2)):
-        hrs_val = float(rel_m.group(1) or 0)
-        mins_val = int(rel_m.group(2) or 0)
-        total_mins = round(hrs_val * 60) + mins_val
-        if total_mins <= 0:
-            return None, False
-        return now_bd + timedelta(minutes=total_mins), False
-
-    day_offset_match = re.match(r"(?i)^(\d+)\s*d\s+(.+)$", s)
-    if day_offset_match:
-        days_add = int(day_offset_match.group(1))
-        base_date = now_bd.date() + timedelta(days=days_add)
-        s = day_offset_match.group(2).strip()
-
-    date_match = re.match(r"^(\d{1,2})[-/](\d{1,2})(?:[-/](\d{2,4}))?\s+(.+)$", s)
-    explicit_date = False
-    if date_match:
-        d_val, m_val = int(date_match.group(1)), int(date_match.group(2))
-        y_raw = date_match.group(3)
-        y_val = int(y_raw) if y_raw else now_bd.year
-        if y_val < 100:
-            y_val += 2000
-        try:
-            base_date = date(y_val, m_val, d_val)
-            explicit_date = True
-            s = date_match.group(4).strip()
-        except ValueError:
-            return None, False
-
-    bn_period = ""
-    bn_prefix_m = re.match(r"^(ভোর|সকাল|দুপুর|বিকাল|বিকেল|সন্ধ্যা|রাত)\s+(.+)$", s)
-    if bn_prefix_m:
-        bn_period = bn_prefix_m.group(1)
-        s = bn_prefix_m.group(2).strip()
-
-    s = re.sub(r"\s*টা\s*", ":", s)
-    s = re.sub(r"\s*(?:মিনিট|মিঃ|মি)\s*$", "", s).strip()
-    s = re.sub(r":$", "", s)
-
-    tm = re.match(r"(?i)^(\d{1,2})(?:[:.\s](\d{1,2}))?\s*(am|pm)?$", s)
-    if not tm:
-        return None, False
-    hr = int(tm.group(1))
-    mn = int(tm.group(2) or 0)
-    ampm = (tm.group(3) or "").lower()
-    if mn < 0 or mn > 59:
-        return None, False
-
-    if not ampm and bn_period:
-        if bn_period in ("ভোর", "সকাল"):
-            ampm = "am"
-        elif bn_period in ("দুপুর", "বিকাল", "বিকেল", "সন্ধ্যা"):
-            ampm = "pm"
-        elif bn_period == "রাত":
-            ampm = "am" if (hr == 12 or 1 <= hr <= 5) else "pm"
-
-    if ampm:
-        if hr < 1 or hr > 12:
-            return None, False
-        if ampm == "am":
-            hr = 0 if hr == 12 else hr
-        else:
-            hr = 12 if hr == 12 else hr + 12
-    else:
-        if hr < 0 or hr > 23:
-            return None, False
-
-    dt_bd = datetime(base_date.year, base_date.month, base_date.day, hr, mn, tzinfo=BD_TZ)
-    shifted = False
-    if not explicit_date and base_date == now_bd.date() and dt_bd <= now_bd:
-        dt_bd = dt_bd + timedelta(days=1)
-        shifted = True
-    return dt_bd, shifted
-
-def get_client_ip(request: Request) -> str:
-    cf_ip = request.headers.get("cf-connecting-ip", "").strip()
-    xff = request.headers.get("x-forwarded-for", "")
-    xri = request.headers.get("x-real-ip", "").strip()
-    return cf_ip or (xff.split(",")[0].strip() if xff else "") or xri or (request.client.host if request.client else "")
-
-def is_public_ip(ip: str) -> bool:
-    try:
-        obj = ipaddress.ip_address(ip)
-        return not (obj.is_private or obj.is_loopback or obj.is_reserved or obj.is_multicast)
-    except Exception:
-        return False
-
-async def resolve_and_save_country(uid: int, ip: str):
-    if not is_public_ip(ip):
-        return
-    cached = IP_GEO_CACHE.get(ip)
-    if cached:
-        cc, cname = cached
-    else:
-        cc, cname = "", ""
-        try:
-            async with httpx.AsyncClient(timeout=5) as client:
-                r = await client.get(f"https://ipwho.is/{ip}")
-                d = r.json()
-                if d.get("success"):
-                    cc = (d.get("country_code") or "").upper()
-                    cname = d.get("country") or ""
-        except Exception:
-            pass
-        if not cc:
-            try:
-                async with httpx.AsyncClient(timeout=5) as client:
-                    r = await client.get(f"http://ip-api.com/json/{ip}?fields=status,country,countryCode")
-                    d = r.json()
-                    if d.get("status") == "success":
-                        cc = (d.get("countryCode") or "").upper()
-                        cname = d.get("country") or ""
-            except Exception:
-                pass
-        if cc:
-            if len(IP_GEO_CACHE) > 2000:
-                IP_GEO_CACHE.clear()
-            IP_GEO_CACHE[ip] = (cc, cname)
-
-    if cc:
-        await users_col.update_one(
-            {"user_id": uid},
-            {"$set": {"country_code": cc, "country": cname or COUNTRY_NAMES.get(cc, cc), "last_ip": ip}}
-        )
-        GEO_USER_CACHE["data"] = None
-
-# ---------------- REAL GROQ AI MODELS & FAILOVER ----------------
-REAL_GROQ_CHAT_MODELS = [
-    "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant",
-    "mixtral-8x7b-32768",
-    "gemma2-9b-it"
-]
-
-async def get_active_groq_models(client: httpx.AsyncClient, key: str) -> list:
-    if GROQ_MODELS_CACHE["models"] and time.time() < GROQ_MODELS_CACHE["expires"]:
-        return GROQ_MODELS_CACHE["models"]
-    try:
-        r = await client.get(
-            "https://api.groq.com/openai/v1/models",
-            headers={"Authorization": f"Bearer {key}", "User-Agent": "Mozilla/5.0"}
-        )
-        if r.status_code == 200:
-            items = (r.json() or {}).get("data") or []
-            skip_words = ("whisper", "tts", "guard", "safeguard", "prompt-guard", "embed")
-            chat_ids = [
-                m["id"] for m in items
-                if m.get("id") and m.get("active", True) and not any(sw in m["id"].lower() for sw in skip_words)
-            ]
-            prefer = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b", "gemma2"]
-            def rank(mid: str):
-                for i, p in enumerate(prefer):
-                    if p in mid.lower():
-                        return i
-                return 99
-            chat_ids.sort(key=rank)
-            if chat_ids:
-                GROQ_MODELS_CACHE["models"] = chat_ids[:4]
-                GROQ_MODELS_CACHE["expires"] = time.time() + 600
-                return GROQ_MODELS_CACHE["models"]
-    except Exception:
-        pass
-    return REAL_GROQ_CHAT_MODELS
-
-async def call_groq_chat(keys: list, sys_prompt: str, history_msgs: list, max_tokens: int = 300, temperature: float = 0.85):
-    n_keys = len(keys)
-    start_idx = AI_STATE["key_idx"] % n_keys
-    last_err = ""
-    async with httpx.AsyncClient(timeout=15) as client:
-        for offset in range(n_keys):
-            idx = (start_idx + offset) % n_keys
-            key = keys[idx]
-            models = await get_active_groq_models(client, key)
-            for mdl in models:
-                try:
-                    body_json = {
-                        "model": mdl,
-                        "messages": [{"role": "system", "content": sys_prompt}, *history_msgs],
-                        "temperature": temperature,
-                        "max_tokens": max_tokens
-                    }
-                    resp = await client.post(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        headers={
-                            "Authorization": f"Bearer {key}",
-                            "Content-Type": "application/json",
-                            "User-Agent": "Mozilla/5.0"
-                        },
-                        json=body_json
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        txt = (data["choices"][0]["message"]["content"] or "").strip()
-                        txt = re.sub(r"<think>[\s\S]*?</think>", "", txt).strip()
-                        if txt:
-                            AI_STATE["key_idx"] = (idx + 1) % n_keys
-                            AI_STATE["last_error"] = ""
-                            return txt, "", mdl
-                    else:
-                        last_err = f"Key #{idx+1} ({mdl}) -> HTTP {resp.status_code}"
-                        if resp.status_code in (401, 403, 429):
-                            break
-                except Exception as ex:
-                    last_err = f"Key #{idx+1} ({mdl}) -> {ex}"
-    AI_STATE["last_error"] = last_err
-    return "", last_err, ""
-
-async def get_catalog_for_ai(include_18: bool = False) -> list:
-    if not include_18 and AI_CATALOG_CACHE["items"] and time.time() < AI_CATALOG_CACHE["expires"]:
-        return AI_CATALOG_CACHE["items"]
-    q_filter = {"is_published": {"$ne": False}}
-    if include_18:
-        q_filter["is_18"] = True
-    else:
-        q_filter["is_18"] = {"$ne": True}
-    docs = await videos_col.find(
-        q_filter,
-        {"serial_num": 1, "title": 1, "content_type": 1, "category_name": 1}
-    ).sort("created_at", -1).limit(80).to_list(80)
-    items = [
-        {
-            "serial": d.get("serial_num", 0),
-            "title": d.get("title", ""),
-            "type": d.get("content_type", "video"),
-            "cat": d.get("category_name", "")
-        }
-        for d in docs
-    ]
-    if not include_18:
-        AI_CATALOG_CACHE["items"] = items
-        AI_CATALOG_CACHE["expires"] = time.time() + 60
-    return items
-
-async def ai_smart_movie_search(q: str, allow_18: bool, cfg: dict) -> list:
-    keys = [str(k).strip() for k in (cfg.get("groq_api_keys") or []) if str(k).strip()]
-    if not keys or len(q.strip()) < 2:
-        return []
-    cache_key = (q.strip().lower(), bool(allow_18))
-    cached = AI_SEARCH_CACHE.get(cache_key)
-    if cached and time.time() < cached["expires"]:
-        return cached["docs"]
-
-    catalog = await get_catalog_for_ai(include_18=allow_18)
-    catalog_txt = "\n".join(
-        f"#{c['serial']} | {c['title']} ({c['type']}{' - ' + c['cat'] if c['cat'] else ''})"
-        for c in catalog[:60]
-    )
-    sys_prompt = (
-        "You are a movie/series search translator for a Bengali/English database. "
-        "The user typed a query (possibly in Bengali, Banglish, or misspelled English). "
-        "Given the catalog below, return ONLY valid JSON with two keys:\n"
-        '{"serials": [list of matching integer serial numbers from catalog], "keywords": [list of 2-4 English title keywords translated from user query]}\n'
-        "No extra text."
-    )
-    user_msg = f"User query: {q}\n\nCatalog:\n{catalog_txt or 'Empty'}"
-    raw_txt, _, _ = await call_groq_chat(keys, sys_prompt, [{"role": "user", "content": user_msg}], max_tokens=160, temperature=0.2)
-    if not raw_txt:
-        return []
-
-    serials, keywords = [], []
-    m_json = re.search(r"\{[\s\S]*\}", raw_txt)
-    if m_json:
-        try:
-            parsed = json.loads(m_json.group(0))
-            for s in (parsed.get("serials") or []):
-                if isinstance(s, int) or (isinstance(s, str) and s.isdigit()):
-                    serials.append(int(s))
-            for k in (parsed.get("keywords") or []):
-                if isinstance(k, str) and len(k.strip()) >= 2:
-                    keywords.append(k.strip())
-        except Exception:
-            pass
-
-    or_clauses = []
-    if serials:
-        or_clauses.append({"serial_num": {"$in": serials}})
-    if keywords:
-        safe_kw = "|".join(re.escape(k) for k in keywords[:5])
-        or_clauses.append({"title": {"$regex": safe_kw, "$options": "i"}})
-    if not or_clauses:
-        return []
-
-    db_q = {
-        "is_published": {"$ne": False},
-        "is_18": True if allow_18 else {"$ne": True},
-        "$or": or_clauses
-    }
-    docs = await videos_col.find(db_q).sort("created_at", -1).limit(16).to_list(16)
-    if len(AI_SEARCH_CACHE) > 200:
-        AI_SEARCH_CACHE.clear()
-    AI_SEARCH_CACHE[cache_key] = {"docs": docs, "expires": time.time() + 90}
-    return docs
-
-async def maybe_trigger_ai_reply(user_name: str, user_text: str):
-    lock = get_ai_lock()
-    if lock.locked():
-        return
-    async with lock:
-        try:
-            cfg = await get_cached_settings()
-            if not cfg.get("chat_enabled", True) or not cfg.get("ai_chat_enabled", True):
-                return
-            keys = [str(k).strip() for k in (cfg.get("groq_api_keys") or []) if str(k).strip()]
-            if not keys:
-                return
-
-            cooldown = max(3, int(cfg.get("ai_cooldown_sec", 8)))
-            if (time.time() - AI_STATE["last_reply_ts"]) < cooldown:
-                return
-
-            bot_name = (cfg.get("ai_bot_name") or "তানহা").strip()
-            bot_style = (cfg.get("ai_bot_style") or "মিষ্টি, মজার ও হালকা রোমান্টিক").strip()
-            bot_avatar = (cfg.get("ai_bot_avatar") or "").strip()
-
-            catalog = await get_catalog_for_ai(include_18=False)
-            catalog_lines = ", ".join(
-                f"#{c['serial']} {c['title']} ({c['cat'] or c['type']})"
-                for c in catalog[:35]
-            )
-
-            recent_docs = await chat_col.find().sort("created_at", -1).limit(6).to_list(6)
-            recent_docs.reverse()
-            history_msgs = []
-            for d in recent_docs:
-                t = (d.get("text") or "").strip()
-                if not t:
-                    continue
-                if d.get("role") == "ai":
-                    history_msgs.append({"role": "assistant", "content": t})
-                else:
-                    history_msgs.append({"role": "user", "content": f"[{d.get('name', 'User')}]: {t}"})
-
-            if not recent_docs:
-                history_msgs.append({"role": "user", "content": f"[{user_name}]: {user_text}"})
-
-            sys_prompt = (
-                f"You are '{bot_name}', a real, playful, charming Bangladeshi girl chatting casually in Bengali inside a Telegram movie app group chat. "
-                f"Personality/Vibe: {bot_style}. "
-                f"Available movies/series in our app (NEVER invent any title/serial outside this list): [{catalog_lines or 'No movies yet'}].\n"
-                f"STRICT RULES:\n"
-                f"1) You are a real friend, NOT an AI or support bot. NEVER say 'ধন্যবাদ', 'দুঃখিত', 'আপনি', 'আর কী বলতে চান', or 'সাহায্য'.\n"
-                f"2) Always talk casually using 'তুমি' like real Bangladeshi friends chatting.\n"
-                f"3) Your reply MUST begin immediately with @{user_name} at the very first word, followed by a direct, natural reaction to what '{user_name}' just said (1-2 short sentences, max 30 words).\n"
-                f"4) If '{user_name}' asks about a movie/series, check the Available list above: if found, tell them the exact #serial and title to search in the Search bar; if NOT found, tell them to click the '📩 Request' button!\n"
-                f"5) Write ONLY in spoken Bangladeshi Bengali with 1-2 fitting emojis."
-            )
-
-            ai_reply, _, _ = await call_groq_chat(keys, sys_prompt, history_msgs)
-            if not ai_reply:
-                return
-
-            ai_reply = re.sub(r"^\[.*?\]:\s*", "", ai_reply).strip()
-            if not ai_reply.startswith(f"@{user_name}"):
-                ai_reply = re.sub(rf"\s*@{re.escape(user_name)}[,!:\s]*", " ", ai_reply).strip()
-                ai_reply = f"@{user_name} {ai_reply}".strip()
-            ai_reply = ai_reply[:350]
-            if not ai_reply:
-                return
-
-            await chat_col.insert_one({
-                "user_id": -1,
-                "name": bot_name[:28],
-                "role": "ai",
-                "avatar": bot_avatar,
-                "reply_to_name": user_name[:28],
-                "reply_to_text": user_text[:80],
-                "text": ai_reply,
-                "created_at": datetime.now(timezone.utc)
-            })
-            AI_STATE["last_reply_ts"] = time.time()
-            clear_chat_cache()
-        except Exception as e:
-            AI_STATE["last_error"] = str(e)
-
-# ---------------- FSM STATES ----------------
-class UploadState(StatesGroup):
-    waiting_type = State()
-    waiting_category = State()
-    waiting_thumb = State()
-    waiting_title = State()
-    waiting_series_mode = State()
-    waiting_season_num = State()
-    waiting_ep_start = State()
-    waiting_existing_select = State()
-    waiting_old_search = State()  # BOT-05 Search Old Movies
-    batch_parts = State()
-    waiting_batch_season_num = State()
-    waiting_batch_ep_start = State()
-    waiting_schedule_day = State()
-    waiting_schedule_time = State()
-
-class SupportReplyState(StatesGroup):
-    waiting_reply = State()
-
-# ---------------- ANALYTICS & VISIT TRACKING ----------------
-async def track_analytics(method: str, country_code: str = ""):
-    key_map = {"ad": "monetag", "monetag": "monetag", "direct": "direct", "coin": "coin", "coin_all": "coin", "ad_all": "monetag", "share": "share", "vip": "vip"}
-    field = key_map.get(method, "other")
-    now_bd = bd_now()
-    today_bd = now_bd.strftime("%Y-%m-%d")
-    hr = f"{now_bd.hour:02d}"
-    inc_doc = {field: 1, f"hours.{hr}": 1}
-    if country_code:
-        inc_doc[f"countries.{country_code}"] = 1
-        if country_code in HIGH_CPM_CODES:
-            inc_doc[f"high_cpm_hours.{hr}"] = 1
-    await analytics_col.update_one({"date": today_bd}, {"$inc": inc_doc}, upsert=True)
-
-async def track_visit_time_geo(country_code: str = ""):
-    now_bd = bd_now()
-    today_bd = now_bd.strftime("%Y-%m-%d")
-    hr = f"{now_bd.hour:02d}"
-    inc_doc = {f"hours.{hr}": 1}
-    if country_code:
-        inc_doc[f"countries.{country_code}"] = 1
-        if country_code in HIGH_CPM_CODES:
-            inc_doc[f"high_cpm_hours.{hr}"] = 1
-    await analytics_col.update_one({"date": today_bd}, {"$inc": inc_doc}, upsert=True)
-
+# ---------------- DUAL CDN IMAGE PROCESSING & UPLOADER ----------------
 def process_image_bytes_to_webp(raw_bytes: bytes) -> bytes:
     bio = io.BytesIO(raw_bytes)
     img = Image.open(bio).convert("RGB")
@@ -868,49 +390,80 @@ def process_image_bytes_to_webp(raw_bytes: bytes) -> bytes:
     bg.paste(fg, ((target_w - fg.width) // 2, (target_h - fg.height) // 2))
 
     out = io.BytesIO()
-    bg.save(out, format="WEBP", quality=95, method=6)
+    bg.save(out, format="JPEG", quality=92, optimize=True)
     res_bytes = out.getvalue()
     del img, bg, fg
     gc.collect()
     return res_bytes
 
-async def upload_webp_to_imgbb(webp_bytes: bytes) -> str:
+async def upload_webp_to_imgbb(img_bytes: bytes) -> str:
     if not IMGBB_API_KEY:
         raise RuntimeError("IMGBB_API_KEY missing")
-    async with httpx.AsyncClient(timeout=12) as client:
+    async with httpx.AsyncClient(timeout=25) as client:
         resp = await client.post(
             "https://api.imgbb.com/1/upload",
             data={"key": IMGBB_API_KEY},
-            files={"image": ("thumb.webp", io.BytesIO(webp_bytes), "image/webp")}
+            files={"image": ("thumb.jpg", io.BytesIO(img_bytes), "image/jpeg")}
         )
         data = resp.json()
         if not data.get("success") or "data" not in data:
-            raise RuntimeError("ImgBB upload failed")
+            raise RuntimeError("ImgBB upload failed or rate-limited")
         return data["data"]["url"]
+
+async def upload_to_catbox(img_bytes: bytes) -> str:
+    async with httpx.AsyncClient(timeout=30) as client:
+        data = {"reqtype": "fileupload"}
+        files = {"fileToUpload": ("thumb.jpg", io.BytesIO(img_bytes), "image/jpeg")}
+        resp = await client.post("https://catbox.moe/user/api.php", data=data, files=files)
+        res_text = resp.text.strip()
+        if resp.status_code == 200 and res_text.startswith("http"):
+            return res_text
+        raise RuntimeError(f"Catbox error: {res_text[:80]}")
+
+async def upload_to_any_cdn(img_bytes: bytes) -> str:
+    if IMGBB_API_KEY:
+        try:
+            return await upload_webp_to_imgbb(img_bytes)
+        except Exception as e:
+            print(f"[CDN Failover] ImgBB error: {e}. Switching to Catbox Backup...")
+
+    try:
+        return await upload_to_catbox(img_bytes)
+    except Exception as e:
+        print(f"[CDN Failover] Catbox error: {e}")
+        raise RuntimeError("All external image servers are currently busy. Will auto-heal soon.")
 
 async def process_and_upload_thumb(file_id: str) -> str:
     file = await bot.get_file(file_id)
     bio = io.BytesIO()
     await bot.download_file(file.file_path, bio)
-    webp_bytes = await asyncio.to_thread(process_image_bytes_to_webp, bio.getvalue())
-    return await upload_webp_to_imgbb(webp_bytes)
+    processed_bytes = await asyncio.to_thread(process_image_bytes_to_webp, bio.getvalue())
+    return await upload_to_any_cdn(processed_bytes)
 
+# ---------------- BULLETPROOF NOTIFICATION DISPATCHER (MOVIE & SERIES) ----------------
 async def send_channel_notification(video_doc: dict):
     cfg = await get_cached_settings()
-    notif_ch = cfg.get("notification_channel_id")
+    notif_ch = str(cfg.get("notification_channel_id", "")).strip()
     if not notif_ch:
         return
+
+    target_channel = int(notif_ch) if (notif_ch.startswith("-100") or notif_ch.lstrip("-").isdigit()) else notif_ch
+
     vid_id = str(video_doc["_id"])
     s_num = video_doc.get("serial_num", 0)
     s_tag = f"#{s_num:02d} • " if s_num else ""
     parts = video_doc.get("parts", [])
     parts_count = len(parts)
     ctype = video_doc.get("content_type", "video")
-    cat_name = video_doc.get("category_name", "")
+
+    safe_title = html.escape(str(video_doc.get("title", "Untitled Movie")))
+    raw_title = str(video_doc.get("title", "Untitled Movie"))
+
+    cat_name = html.escape(str(video_doc.get("category_name", "")))
     cat_line = f"📂 <b>Category:</b> {cat_name}\n" if cat_name else ""
 
     if ctype == "movie":
-        quals = list(dict.fromkeys(p.get("quality") for p in parts if p.get("quality")))
+        quals = [html.escape(str(q)) for q in dict.fromkeys(p.get("quality") for p in parts if p.get("quality"))]
         info_line = f"🎞️ <b>Quality:</b> {' • '.join(quals) if quals else f'{parts_count:02d} Files'}\n"
     elif ctype == "series":
         seasons = sorted({p.get("season", 0) for p in parts if p.get("season", 0) > 0})
@@ -928,35 +481,86 @@ async def send_channel_notification(video_doc: dict):
     else:
         info_line = f"🎞️ <b>Total Parts:</b> {parts_count:02d}\n"
 
-    caption = (
-        f"🎬 <b>{s_tag}{video_doc['title']}</b>\n\n"
+    caption_html = (
+        f"🎬 <b>{s_tag}{safe_title}</b>\n\n"
         f"{cat_line}{info_line}"
         f"🔥 <b>Status:</b> New Upload"
     )
+    caption_plain = (
+        f"🎬 {s_tag}{raw_title}\n\n"
+        f"{f'📂 Category: {video_doc.get(\"category_name\", \"\")}\\n' if video_doc.get(\"category_name\") else ''}"
+        f"🔥 Status: New Upload"
+    )
+
+    global BOT_USERNAME
+    if not BOT_USERNAME:
+        try:
+            me = await bot.get_me()
+            BOT_USERNAME = me.username or ""
+        except Exception:
+            pass
+
     buttons = [[
         InlineKeyboardButton(
             text=cfg.get("watch_btn_text", "🟢 Watch Now"),
             url=f"https://t.me/{BOT_USERNAME}?start=vid_{vid_id}"
         )
     ]]
-    if cfg.get("tutorial_btn_url"):
+    if cfg.get("tutorial_btn_url") and str(cfg["tutorial_btn_url"]).strip().startswith("http"):
         buttons.append([InlineKeyboardButton(
             text=cfg.get("tutorial_btn_text", "🟡 কিভাবে ভিডিও দেখবেন?"),
-            url=cfg["tutorial_btn_url"]
+            url=str(cfg["tutorial_btn_url"]).strip()
         )])
-    if cfg.get("custom_btn_url"):
+    if cfg.get("custom_btn_url") and str(cfg["custom_btn_url"]).strip().startswith("http"):
         buttons.append([InlineKeyboardButton(
             text=cfg.get("custom_btn_text", "🔵 আমাদের চ্যানেলে জয়েন করুন"),
-            url=cfg["custom_btn_url"]
+            url=str(cfg["custom_btn_url"]).strip()
         )])
     kb = InlineKeyboardMarkup(inline_keyboard=buttons)
-    try:
-        if video_doc.get("thumbnail"):
-            await bot.send_photo(int(notif_ch), photo=video_doc["thumbnail"], caption=caption, parse_mode="HTML", reply_markup=kb)
-        else:
-            await bot.send_message(int(notif_ch), text=caption, parse_mode="HTML", reply_markup=kb)
-    except Exception as e:
-        print("Notification Error:", e)
+
+    photo_candidates = []
+    if video_doc.get("thumb_file_id"):
+        photo_candidates.append(video_doc["thumb_file_id"])
+    if video_doc.get("thumbnail"):
+        photo_candidates.append(video_doc["thumbnail"])
+
+    sent_success = False
+
+    for photo_src in photo_candidates:
+        try:
+            await bot.send_photo(
+                chat_id=target_channel,
+                photo=photo_src,
+                caption=caption_html,
+                parse_mode="HTML",
+                reply_markup=kb
+            )
+            sent_success = True
+            break
+        except Exception as e_p:
+            print(f"[Notif Warning] Photo send failed ({e_p}). Trying alternate...")
+
+    if not sent_success:
+        try:
+            await bot.send_message(
+                chat_id=target_channel,
+                text=caption_html,
+                parse_mode="HTML",
+                reply_markup=kb
+            )
+            sent_success = True
+        except Exception as e_txt:
+            print(f"[Notif Warning] HTML Text message failed: {e_txt}. Sending as plain text...")
+            try:
+                await bot.send_message(
+                    chat_id=target_channel,
+                    text=caption_plain,
+                    parse_mode=None,
+                    reply_markup=kb
+                )
+                sent_success = True
+            except Exception as e_crit:
+                print(f"[Notif Critical Error] All notification attempts failed: {e_crit}")
 
 # BOT-02: Preserve original upload date on auto repost
 async def repost_video_doc(vid: dict, now: datetime):
@@ -1006,7 +610,7 @@ async def get_missing_channels(uid: int, cfg: dict) -> list:
                 if not url:
                     try:
                         url = await bot.export_chat_invite_link(target)
-                    except:
+                    except Exception:
                         url = f"https://t.me/{BOT_USERNAME}"
                 missing.append({"id": ch_id, "name": chat.title or "আমাদের চ্যানেল", "url": url})
         except Exception:
@@ -1016,6 +620,9 @@ async def get_missing_channels(uid: int, cfg: dict) -> list:
 async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
     vid_id = str(vid["_id"])
     part_label = f"Season {part['season']:02d} • {part['title']}" if (part.get("season") and not part.get("is_season_complete")) else part["title"]
+    safe_v_title = html.escape(str(vid.get("title", "")))
+    safe_p_label = html.escape(str(part_label))
+
     missing = await get_missing_channels(uid, cfg)
     if missing:
         btns = [[InlineKeyboardButton(text=f"🔵 {ch['name']} (Join)", url=ch["url"])] for ch in missing]
@@ -1023,12 +630,13 @@ async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
         kb = InlineKeyboardMarkup(inline_keyboard=btns)
         cap = (
             f"🎬 <b>আপনার ভিডিওটি আনলক হয়েছে!</b>\n"
-            f"🎞️ <b>{vid['title']} - {part_label}</b>\n\n"
+            f"🎞️ <b>{safe_v_title} - {safe_p_label}</b>\n\n"
             f"🔒 ভিডিওটি পেতে নিচের চ্যানেলে জয়েন করে <b>জয়েন করেছি</b> বাটনে ক্লিক করুন 👇"
         )
+        photo_to_send = vid.get("thumb_file_id") or vid.get("thumbnail")
         try:
-            if vid.get("thumbnail"):
-                sent = await bot.send_photo(uid, photo=vid["thumbnail"], caption=cap, parse_mode="HTML", reply_markup=kb)
+            if photo_to_send:
+                sent = await bot.send_photo(uid, photo=photo_to_send, caption=cap, parse_mode="HTML", reply_markup=kb)
             else:
                 sent = await bot.send_message(uid, text=cap, parse_mode="HTML", reply_markup=kb)
             await log_bot_msg(uid, sent.message_id)
@@ -1054,7 +662,7 @@ async def deliver_or_force_join(uid: int, vid: dict, part: dict, cfg: dict):
             next_lbl = f"🟡 পরের পার্ট ({next_p['title']})"
         dm_btns.append([InlineKeyboardButton(text=next_lbl, web_app=WebAppInfo(url=f"{MINI_APP_URL}?vid={vid_id}"))])
     kb = InlineKeyboardMarkup(inline_keyboard=dm_btns)
-    cap = f"🎬 <b>{vid['title']}</b>\n🎞️ <b>{part_label}</b>{warn_txt}"
+    cap = f"🎬 <b>{safe_v_title}</b>\n🎞️ <b>{safe_p_label}</b>{warn_txt}"
 
     try:
         sent = await bot.copy_message(
@@ -1123,14 +731,14 @@ async def cmd_start(message: types.Message, state: FSMContext):
             r_id = int(parts[1])
             if r_id != uid:
                 ref_by = r_id
-        except:
+        except Exception:
             pass
     elif payload.startswith("ref_"):
         try:
             r_id = int(payload.replace("ref_", ""))
             if r_id != uid:
                 ref_by = r_id
-        except:
+        except Exception:
             pass
     elif payload.startswith("vid_"):
         target_vid_id = payload.replace("vid_", "")
@@ -1182,13 +790,15 @@ async def cmd_start(message: types.Message, state: FSMContext):
         vid = await videos_col.find_one({"_id": ObjectId(target_vid_id), "is_published": {"$ne": False}})
         if vid:
             kb = build_start_keyboard(cfg, vid_id=target_vid_id)
+            safe_title = html.escape(str(vid.get("title", "")))
             cap = (
-                f"🎬 <b>{vid['title']}</b>\n"
+                f"🎬 <b>{safe_title}</b>\n"
                 f"🎞️ <b>মোট ফাইল:</b> {len(vid.get('parts', [])):02d}\n\n"
                 f"👇 নিচের <b>Watch Now</b> বাটনে ক্লিক করে ভিডিওটি দেখুন:"
             )
-            if vid.get("thumbnail"):
-                sent = await message.answer_photo(vid["thumbnail"], caption=cap, parse_mode="HTML", reply_markup=kb)
+            photo_to_send = vid.get("thumb_file_id") or vid.get("thumbnail")
+            if photo_to_send:
+                sent = await message.answer_photo(photo_to_send, caption=cap, parse_mode="HTML", reply_markup=kb)
             else:
                 sent = await message.answer(cap, parse_mode="HTML", reply_markup=kb)
             await log_bot_msg(uid, sent.message_id)
@@ -1198,8 +808,8 @@ async def cmd_start(message: types.Message, state: FSMContext):
     kb = build_start_keyboard(cfg)
     bonus_note = f"\n🎁 ওয়েলকাম গিফট হিসেবে আপনি পেয়েছেন <b>+{welcome_bonus} কয়েন</b>!" if (not existing and welcome_bonus > 0) else ""
     sent = await message.answer(
-        f"👋 স্বাগতম <b>{message.from_user.first_name}</b>!{bonus_note}\n\n"
-        f"✨ <b>{app_name}</b>-এ আপনাকে স্বাগতম। নিচের বাটনে ক্লিক করে ভিডিও দেখুন 👇",
+        f"👋 স্বাগতম <b>{html.escape(message.from_user.first_name)}</b>!{bonus_note}\n\n"
+        f"✨ <b>{html.escape(app_name)}</b>-এ আপনাকে স্বাগতম। নিচের বাটনে ক্লিক করে ভিডিও দেখুন 👇",
         parse_mode="HTML", reply_markup=kb
     )
     await log_bot_msg(uid, sent.message_id)
@@ -1221,7 +831,7 @@ async def cb_verify_fj(call: types.CallbackQuery):
         return
     try:
         await call.message.delete()
-    except:
+    except Exception:
         pass
     await deliver_or_force_join(uid, vid, part, cfg)
     await safe_call_answer(call, "✅ ভেরিফাই সফল!")
@@ -1266,13 +876,13 @@ async def handle_admin_support_reply(message: types.Message, state: FSMContext):
             await bot.send_photo(
                 target_uid,
                 photo=message.photo[-1].file_id,
-                caption=f"💬 <b>সাপোর্ট উত্তর:</b>\n\n{message.caption or ''}",
+                caption=f"💬 <b>সাপোর্ট উত্তর:</b>\n\n{html.escape(message.caption or '')}",
                 parse_mode="HTML"
             )
         else:
             await bot.send_message(
                 target_uid,
-                text=f"💬 <b>সাপোর্ট উত্তর:</b>\n\n{message.text or ''}",
+                text=f"💬 <b>সাপোর্ট উত্তর:</b>\n\n{html.escape(message.text or '')}",
                 parse_mode="HTML"
             )
         await message.reply("✅ উত্তর ইউজারের কাছে পাঠানো হয়েছে!")
@@ -1291,7 +901,7 @@ def is_video_message(m: types.Message) -> bool:
 async def handle_admin_video(message: types.Message, state: FSMContext):
     if message.from_user.id not in ADMIN_IDS:
         try: await message.delete()
-        except: pass
+        except Exception: pass
         return
 
     media = message.video or message.document
@@ -1338,7 +948,7 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
                         summary = " • ".join(p["title"] for p in parts)
                         note = "♻️ ডুপ্লিকেট কোয়ালিটি রিপ্লেস হয়েছে!" if replaced else "✅ যুক্ত হয়েছে!"
                         await message.reply(
-                            f"{note}\n🎬 <b>{action_lbl}</b>\n\nবর্তমান কোয়ালিটি লিস্ট:\n<b>{summary}</b>",
+                            f"{note}\n🎬 <b>{html.escape(action_lbl)}</b>\n\nবর্তমান কোয়ালিটি লিস্ট:\n<b>{html.escape(summary)}</b>",
                             parse_mode="HTML", reply_markup=kb
                         )
                         return
@@ -1355,7 +965,7 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
                         clear_feed_cache()
                         kb = build_publish_keyboard(vid_id_str, is_published=is_pub, content_type="series", series_mode=s_mode, cur_season=next_season)
                         await message.reply(
-                            f"✅ <b>{action_lbl}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান অথবা নিচের বাটনে চাপুন 👇",
+                            f"✅ <b>{html.escape(action_lbl)}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান অথবা নিচের বাটনে চাপুন 👇",
                             parse_mode="HTML", reply_markup=kb
                         )
                         return
@@ -1370,7 +980,7 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
                     clear_feed_cache()
                     kb = build_publish_keyboard(vid_id_str, is_published=is_pub, content_type=ctype)
                     await message.reply(
-                        f"✅ <b>{clean_item['title']}</b> যুক্ত হয়েছে! আরও ফাইল থাকলে পাঠান 👇",
+                        f"✅ <b>{html.escape(clean_item['title'])}</b> যুক্ত হয়েছে! আরও ফাইল থাকলে পাঠান 👇",
                         parse_mode="HTML", reply_markup=kb
                     )
                     return
@@ -1458,10 +1068,10 @@ async def handle_thumb(message: types.Message, state: FSMContext):
         await message.reply("⚠️ এটি ছবির ফাইল নয়! অনুগ্রহ করে একটি ছবি পাঠান অথবা Skip চাপুন।", reply_markup=kb)
         return
 
-    wait_msg = await message.reply("⏳ Thumbnail প্রসেসিং ও সেভ হচ্ছে...")
+    wait_msg = await message.reply("⏳ Thumbnail প্রসেসিং ও ডুয়াল সার্ভারে সেভ হচ্ছে...")
     try:
         thumb_url = await process_and_upload_thumb(raw_file_id)
-    except Exception as e:
+    except Exception:
         thumb_url = ""
 
     thumb_msg_id = None
@@ -1483,7 +1093,7 @@ async def handle_thumb(message: types.Message, state: FSMContext):
 
     await state.update_data(thumbnail=thumb_url, thumb_file_id=raw_file_id, thumb_msg_id=thumb_msg_id)
     await state.set_state(UploadState.waiting_title)
-    status_txt = "✅ Thumbnail সেভ হয়েছে!" if thumb_url else "⚠️ ImgBB সাময়িক ব্যস্ত (ব্যাকআপ সেভ হয়েছে)!"
+    status_txt = "✅ Thumbnail ডুয়াল সার্ভারে সেভ হয়েছে!" if thumb_url else "⚠️ এক্সটার্নাল সার্ভার ব্যস্ত (টেলিগ্রাম ব্যাকআপ ১০০% সেভ আছে, অটো-হিল হবে)!"
     next_txt = f"{status_txt}\n\n✍️ এখন মুভি/ভিডিওটির <b>Title</b> লিখুন:"
     try:
         await wait_msg.edit_text(next_txt, parse_mode="HTML")
@@ -1560,8 +1170,8 @@ async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num:
     kb = build_publish_keyboard(vid_id, is_published=False, content_type=ctype, series_mode=series_mode, cur_season=cur_s)
     parts_preview = " • ".join(p["title"] for p in final_parts[:5])
     msg_txt = (
-        f"✅ <b>#{next_serial:02d} {doc['title']}</b> সেভ হয়েছে!\n"
-        f"🎞️ <b>যুক্ত হয়েছে:</b> {parts_preview}\n\n"
+        f"✅ <b>#{next_serial:02d} {html.escape(doc['title'])}</b> সেভ হয়েছে!\n"
+        f"🎞️ <b>যুক্ত হয়েছে:</b> {html.escape(parts_preview)}\n\n"
         f"আরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটন থেকে <b>এখনই পাবলিশ</b> অথবা <b>⏰ শিডিউল</b> করুন 👇"
     )
     if edit_mode:
@@ -1728,7 +1338,7 @@ async def handle_old_search_query(message: types.Message, state: FSMContext):
             [InlineKeyboardButton(text="🔄 আবার সার্চ করুন", callback_data="up_old_search_prompt")],
             [InlineKeyboardButton(text="← পেজ লিস্টে ফিরে যান", callback_data="up_old_pg_0")]
         ])
-        await message.reply(f"❌ <b>'{raw}'</b> নামে কোনো মুভি/ভিডিও পাওয়া যায়নি!", parse_mode="HTML", reply_markup=kb)
+        await message.reply(f"❌ <b>'{html.escape(raw)}'</b> নামে কোনো মুভি/ভিডিও পাওয়া যায়নি!", parse_mode="HTML", reply_markup=kb)
         return
 
     btns = []
@@ -1738,7 +1348,7 @@ async def handle_old_search_query(message: types.Message, state: FSMContext):
     btns.append([InlineKeyboardButton(text="🔄 অন্য নাম খুঁজুন", callback_data="up_old_search_prompt")])
 
     await state.set_state(UploadState.waiting_existing_select)
-    await message.reply(f"🔍 <b>'{raw}'-এর সার্চ রেজাল্ট ({len(matched)} টি):</b>\nযেটিতে ফাইল যোগ করবেন সেটিতে চাপুন 👇", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
+    await message.reply(f"🔍 <b>'{html.escape(raw)}'-এর সার্চ রেজাল্ট ({len(matched)} টি):</b>\nযেটিতে ফাইল যোগ করবেন সেটিতে চাপুন 👇", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
 
 @dp.callback_query(F.data.startswith("selvid_"))
 async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
@@ -1793,7 +1403,7 @@ async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
 
     kb = build_publish_keyboard(vid_id, is_published=is_pub, content_type=ctype, series_mode=s_mode, cur_season=cur_s)
     await call.message.edit_text(
-        f"✅ <b>{vid['title']}</b>-এ <b>{', '.join(added_labels)}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটনে চাপুন:",
+        f"✅ <b>{html.escape(vid['title'])}</b>-এ <b>{html.escape(', '.join(added_labels))}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটনে চাপুন:",
         parse_mode="HTML", reply_markup=kb
     )
     await safe_call_answer(call)
@@ -1892,7 +1502,7 @@ async def auto_delete_worker():
             for item in expired:
                 try:
                     await bot.delete_message(item["chat_id"], item["message_id"])
-                except:
+                except Exception:
                     pass
                 await bot_msgs_col.delete_one({"_id": item["_id"]})
         except Exception as e:
@@ -1950,6 +1560,40 @@ async def auto_repost_worker():
             print("AutoRepost Error:", e)
         await asyncio.sleep(900)
 
+async def auto_thumb_healer_worker():
+    # Smart Self-Healing for Movie & Series Posters
+    await asyncio.sleep(45)
+    while True:
+        try:
+            query = {
+                "$or": [
+                    {"thumbnail": ""},
+                    {"thumbnail": {"$exists": False}},
+                    {"thumbnail": {"$regex": "placeholder", "$options": "i"}}
+                ],
+                "thumb_file_id": {"$exists": True, "$ne": ""}
+            }
+            broken_vids = await videos_col.find(query).limit(3).to_list(3)
+            for vid in broken_vids:
+                fid = vid.get("thumb_file_id")
+                if not fid:
+                    continue
+                try:
+                    new_thumb_url = await process_and_upload_thumb(fid)
+                    if new_thumb_url:
+                        await videos_col.update_one(
+                            {"_id": vid["_id"]},
+                            {"$set": {"thumbnail": new_thumb_url}}
+                        )
+                        clear_feed_cache()
+                        print(f"[Auto-Healer] Healed poster for #{vid.get('serial_num', 0)}: {vid.get('title', '')[:30]}")
+                except Exception as ex:
+                    print(f"[Auto-Healer] Retry failed for #{vid.get('serial_num', 0)}: {ex}")
+                await asyncio.sleep(2)
+        except Exception as e:
+            print(f"[Auto-Healer Worker Error]: {e}")
+        await asyncio.sleep(600)
+
 async def keep_alive_worker():
     await asyncio.sleep(30)
     while True:
@@ -1978,8 +1622,9 @@ async def lifespan(app: FastAPI):
         t_clean = asyncio.create_task(auto_delete_worker())
         t_sched = asyncio.create_task(scheduled_publish_worker())
         t_repost = asyncio.create_task(auto_repost_worker())
+        t_healer = asyncio.create_task(auto_thumb_healer_worker())
         t_ping = asyncio.create_task(keep_alive_worker())
-        tasks.extend([t_poll, t_clean, t_sched, t_repost, t_ping])
+        tasks.extend([t_poll, t_clean, t_sched, t_repost, t_healer, t_ping])
         await asyncio.gather(*tasks, return_exceptions=True)
 
     sup_task = asyncio.create_task(bot_supervisor())
@@ -2586,7 +2231,7 @@ async def api_support(request: Request):
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="↩️ উত্তর দিন", callback_data=f"sup_reply_{uid}")
     ]])
-    header = f"💬 <b>সাপোর্ট মেসেজ:</b>\n👤 {tg_user.get('first_name', 'User')} (<code>{uid}</code>)\n\n{msg_text}"
+    header = f"💬 <b>সাপোর্ট মেসেজ:</b>\n👤 {html.escape(tg_user.get('first_name', 'User'))} (<code>{uid}</code>)\n\n{html.escape(msg_text)}"
 
     for aid in ADMIN_IDS:
         try:
@@ -2853,20 +2498,18 @@ async def admin_upload_ai_avatar(request: Request, x_admin_pass: str = Header(No
     photo_b64 = body.get("photo_base64", "")
     if not photo_b64 or "," not in photo_b64:
         raise HTTPException(400, "একটি ছবি সিলেক্ট করুন!")
-    if not IMGBB_API_KEY:
-        raise HTTPException(400, "IMGBB_API_KEY সেট নেই!")
     raw_bytes = base64.b64decode(photo_b64.split(",", 1)[1])
     def _resize_av(b):
         im = Image.open(io.BytesIO(b)).convert("RGB")
         im.thumbnail((400, 400), Image.Resampling.LANCZOS)
         o = io.BytesIO()
-        im.save(o, format="WEBP", quality=90)
+        im.save(o, format="JPEG", quality=90)
         return o.getvalue()
     webp_av = await asyncio.to_thread(_resize_av, raw_bytes)
     try:
-        url = await upload_webp_to_imgbb(webp_av)
+        url = await upload_to_any_cdn(webp_av)
     except Exception:
-        raise HTTPException(502, "ImgBB আপলোড ব্যর্থ হয়েছে!")
+        raise HTTPException(502, "ইমেজ সার্ভার ব্যর্থ হয়েছে! একটু পর চেষ্টা করুন।")
     await settings_col.update_one({"_id": "global"}, {"$set": {"ai_bot_avatar": url}}, upsert=True)
     SETTINGS_CACHE["data"] = None
     return {"ok": True, "url": url}
@@ -2999,7 +2642,7 @@ async def admin_reload_thumb(vid_id: str, x_admin_pass: str = Header(None)):
     try:
         new_url = await process_and_upload_thumb(fid)
     except Exception:
-        raise HTTPException(502, "ImgBB আপলোড ব্যর্থ!")
+        raise HTTPException(502, "ইমেজ সার্ভার ব্যর্থ হয়েছে! একটু পর আবার চেষ্টা করুন।")
     await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$set": {"thumbnail": new_url}})
     clear_feed_cache()
     return {"ok": True, "thumbnail": new_url}
@@ -3019,9 +2662,9 @@ async def admin_update_thumb(vid_id: str, request: Request, x_admin_pass: str = 
     raw_bytes = base64.b64decode(photo_b64.split(",", 1)[1])
     webp_bytes = await asyncio.to_thread(process_image_bytes_to_webp, raw_bytes)
     try:
-        new_url = await upload_webp_to_imgbb(webp_bytes)
+        new_url = await upload_to_any_cdn(webp_bytes)
     except Exception:
-        raise HTTPException(502, "ImgBB আপলোড ব্যর্থ!")
+        raise HTTPException(502, "ইমেজ সার্ভার আপলোড ব্যর্থ!")
 
     thumb_fid = vid.get("thumb_file_id", "")
     thumb_msg_id = vid.get("thumb_msg_id")
