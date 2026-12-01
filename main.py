@@ -368,6 +368,485 @@ def build_publish_keyboard(vid_id: str, is_published: bool = False, content_type
         rows.append([InlineKeyboardButton(text="⏰ শিডিউল করুন (পরে পাবলিশ)", callback_data=f"schedule_upload:{vid_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
+async def log_live_activity(text: str):
+    try:
+        await activity_col.insert_one({"text": text[:120], "created_at": datetime.now(timezone.utc)})
+        ACTIVITY_CACHE["data"] = None
+    except Exception:
+        pass
+
+def get_free_hour_status(cfg: dict) -> dict:
+    if not cfg.get("free_hour_enabled"):
+        return {"enabled": False, "active": False, "left_sec": 0, "next_sec": 0}
+    try:
+        hh, mm = [int(x) for x in str(cfg.get("free_hour_start", "21:00")).split(":")]
+        dur = max(1, int(cfg.get("free_hour_duration", 30)))
+    except Exception:
+        hh, mm, dur = 21, 0, 30
+
+    now_bd = bd_now()
+    start_today = datetime(now_bd.year, now_bd.month, now_bd.day, hh, mm, tzinfo=BD_TZ)
+    end_today = start_today + timedelta(minutes=dur)
+    if start_today <= now_bd < end_today:
+        return {"enabled": True, "active": True, "left_sec": int((end_today - now_bd).total_seconds()), "next_sec": 0}
+    next_start = start_today if now_bd < start_today else (start_today + timedelta(days=1))
+    return {"enabled": True, "active": False, "left_sec": 0, "next_sec": int((next_start - now_bd).total_seconds())}
+
+def contains_forbidden_link(text: str) -> bool:
+    if LINK_PATTERN.search(text):
+        return True
+    digits_only = re.sub(r"[\s\-().+]", "", text)
+    if re.search(r"\d{9,}", digits_only):
+        return True
+    return False
+
+def bd_now() -> datetime:
+    return datetime.now(BD_TZ)
+
+def format_bd_ampm(dt_utc: datetime) -> str:
+    if dt_utc.tzinfo is None:
+        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+    return dt_utc.astimezone(BD_TZ).strftime("%d %b %Y, %I:%M %p")
+
+def hour_ampm_label(h: int) -> str:
+    if h == 0:
+        return "12 AM"
+    if h < 12:
+        return f"{h} AM"
+    if h == 12:
+        return "12 PM"
+    return f"{h - 12} PM"
+
+def parse_bd_ampm_time(text: str, base_date: date):
+    bn_map = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+    s = (text or "").translate(bn_map).strip()
+    now_bd = bd_now()
+
+    rel_clean = re.sub(r"(?i)\s*(?:পর|পরে|later|from\s+now)\s*$", "", s).lstrip("+").strip()
+    rel_m = re.match(
+        r"(?i)^(?:(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours|ঘণ্টা|ঘন্টা))?"
+        r"\s*(?:(\d+)\s*(?:m|min|mins|minute|minutes|মি|মিঃ|মিনিট))?$",
+        rel_clean
+    )
+    if rel_clean and rel_m and (rel_m.group(1) or rel_m.group(2)):
+        hrs_val = float(rel_m.group(1) or 0)
+        mins_val = int(rel_m.group(2) or 0)
+        total_mins = round(hrs_val * 60) + mins_val
+        if total_mins <= 0:
+            return None, False
+        return now_bd + timedelta(minutes=total_mins), False
+
+    day_offset_match = re.match(r"(?i)^(\d+)\s*d\s+(.+)$", s)
+    if day_offset_match:
+        days_add = int(day_offset_match.group(1))
+        base_date = now_bd.date() + timedelta(days=days_add)
+        s = day_offset_match.group(2).strip()
+
+    date_match = re.match(r"^(\d{1,2})[-/](\d{1,2})(?:[-/](\d{2,4}))?\s+(.+)$", s)
+    explicit_date = False
+    if date_match:
+        d_val, m_val = int(date_match.group(1)), int(date_match.group(2))
+        y_raw = date_match.group(3)
+        y_val = int(y_raw) if y_raw else now_bd.year
+        if y_val < 100:
+            y_val += 2000
+        try:
+            base_date = date(y_val, m_val, d_val)
+            explicit_date = True
+            s = date_match.group(4).strip()
+        except ValueError:
+            return None, False
+
+    bn_period = ""
+    bn_prefix_m = re.match(r"^(ভোর|সকাল|দুপুর|বিকাল|বিকেল|সন্ধ্যা|রাত)\s+(.+)$", s)
+    if bn_prefix_m:
+        bn_period = bn_prefix_m.group(1)
+        s = bn_prefix_m.group(2).strip()
+
+    s = re.sub(r"\s*টা\s*", ":", s)
+    s = re.sub(r"\s*(?:মিনিট|মিঃ|মি)\s*$", "", s).strip()
+    s = re.sub(r":$", "", s)
+
+    tm = re.match(r"(?i)^(\d{1,2})(?:[:.\s](\d{1,2}))?\s*(am|pm)?$", s)
+    if not tm:
+        return None, False
+    hr = int(tm.group(1))
+    mn = int(tm.group(2) or 0)
+    ampm = (tm.group(3) or "").lower()
+    if mn < 0 or mn > 59:
+        return None, False
+
+    if not ampm and bn_period:
+        if bn_period in ("ভোর", "সকাল"):
+            ampm = "am"
+        elif bn_period in ("দুপুর", "বিকাল", "বিকেল", "সন্ধ্যা"):
+            ampm = "pm"
+        elif bn_period == "রাত":
+            ampm = "am" if (hr == 12 or 1 <= hr <= 5) else "pm"
+
+    if ampm:
+        if hr < 1 or hr > 12:
+            return None, False
+        if ampm == "am":
+            hr = 0 if hr == 12 else hr
+        else:
+            hr = 12 if hr == 12 else hr + 12
+    else:
+        if hr < 0 or hr > 23:
+            return None, False
+
+    dt_bd = datetime(base_date.year, base_date.month, base_date.day, hr, mn, tzinfo=BD_TZ)
+    shifted = False
+    if not explicit_date and base_date == now_bd.date() and dt_bd <= now_bd:
+        dt_bd = dt_bd + timedelta(days=1)
+        shifted = True
+    return dt_bd, shifted
+
+def get_client_ip(request: Request) -> str:
+    cf_ip = request.headers.get("cf-connecting-ip", "").strip()
+    xff = request.headers.get("x-forwarded-for", "")
+    xri = request.headers.get("x-real-ip", "").strip()
+    return cf_ip or (xff.split(",")[0].strip() if xff else "") or xri or (request.client.host if request.client else "")
+
+def is_public_ip(ip: str) -> bool:
+    try:
+        obj = ipaddress.ip_address(ip)
+        return not (obj.is_private or obj.is_loopback or obj.is_reserved or obj.is_multicast)
+    except Exception:
+        return False
+
+async def resolve_and_save_country(uid: int, ip: str):
+    if not is_public_ip(ip):
+        return
+    cached = IP_GEO_CACHE.get(ip)
+    if cached:
+        cc, cname = cached
+    else:
+        cc, cname = "", ""
+        try:
+            async with httpx.AsyncClient(timeout=5) as client:
+                r = await client.get(f"https://ipwho.is/{ip}")
+                d = r.json()
+                if d.get("success"):
+                    cc = (d.get("country_code") or "").upper()
+                    cname = d.get("country") or ""
+        except Exception:
+            pass
+        if not cc:
+            try:
+                async with httpx.AsyncClient(timeout=5) as client:
+                    r = await client.get(f"http://ip-api.com/json/{ip}?fields=status,country,countryCode")
+                    d = r.json()
+                    if d.get("status") == "success":
+                        cc = (d.get("countryCode") or "").upper()
+                        cname = d.get("country") or ""
+            except Exception:
+                pass
+        if cc:
+            if len(IP_GEO_CACHE) > 2000:
+                IP_GEO_CACHE.clear()
+            IP_GEO_CACHE[ip] = (cc, cname)
+
+    if cc:
+        await users_col.update_one(
+            {"user_id": uid},
+            {"$set": {"country_code": cc, "country": cname or COUNTRY_NAMES.get(cc, cc), "last_ip": ip}}
+        )
+        GEO_USER_CACHE["data"] = None
+
+# ---------------- REAL GROQ AI MODELS & FAILOVER ----------------
+REAL_GROQ_CHAT_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "mixtral-8x7b-32768",
+    "gemma2-9b-it"
+]
+
+async def get_active_groq_models(client: httpx.AsyncClient, key: str) -> list:
+    if GROQ_MODELS_CACHE["models"] and time.time() < GROQ_MODELS_CACHE["expires"]:
+        return GROQ_MODELS_CACHE["models"]
+    try:
+        r = await client.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {key}", "User-Agent": "Mozilla/5.0"}
+        )
+        if r.status_code == 200:
+            items = (r.json() or {}).get("data") or []
+            skip_words = ("whisper", "tts", "guard", "safeguard", "prompt-guard", "embed")
+            chat_ids = [
+                m["id"] for m in items
+                if m.get("id") and m.get("active", True) and not any(sw in m["id"].lower() for sw in skip_words)
+            ]
+            prefer = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b", "gemma2"]
+            def rank(mid: str):
+                for i, p in enumerate(prefer):
+                    if p in mid.lower():
+                        return i
+                return 99
+            chat_ids.sort(key=rank)
+            if chat_ids:
+                GROQ_MODELS_CACHE["models"] = chat_ids[:4]
+                GROQ_MODELS_CACHE["expires"] = time.time() + 600
+                return GROQ_MODELS_CACHE["models"]
+    except Exception:
+        pass
+    return REAL_GROQ_CHAT_MODELS
+
+async def call_groq_chat(keys: list, sys_prompt: str, history_msgs: list, max_tokens: int = 300, temperature: float = 0.85):
+    n_keys = len(keys)
+    start_idx = AI_STATE["key_idx"] % n_keys
+    last_err = ""
+    async with httpx.AsyncClient(timeout=15) as client:
+        for offset in range(n_keys):
+            idx = (start_idx + offset) % n_keys
+            key = keys[idx]
+            models = await get_active_groq_models(client, key)
+            for mdl in models:
+                try:
+                    body_json = {
+                        "model": mdl,
+                        "messages": [{"role": "system", "content": sys_prompt}, *history_msgs],
+                        "temperature": temperature,
+                        "max_tokens": max_tokens
+                    }
+                    resp = await client.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {key}",
+                            "Content-Type": "application/json",
+                            "User-Agent": "Mozilla/5.0"
+                        },
+                        json=body_json
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        txt = (data["choices"][0]["message"]["content"] or "").strip()
+                        txt = re.sub(r"<think>[\s\S]*?</think>", "", txt).strip()
+                        if txt:
+                            AI_STATE["key_idx"] = (idx + 1) % n_keys
+                            AI_STATE["last_error"] = ""
+                            return txt, "", mdl
+                    else:
+                        last_err = f"Key #{idx+1} ({mdl}) -> HTTP {resp.status_code}"
+                        if resp.status_code in (401, 403, 429):
+                            break
+                except Exception as ex:
+                    last_err = f"Key #{idx+1} ({mdl}) -> {ex}"
+    AI_STATE["last_error"] = last_err
+    return "", last_err, ""
+
+async def get_catalog_for_ai(include_18: bool = False) -> list:
+    if not include_18 and AI_CATALOG_CACHE["items"] and time.time() < AI_CATALOG_CACHE["expires"]:
+        return AI_CATALOG_CACHE["items"]
+    q_filter = {"is_published": {"$ne": False}}
+    if include_18:
+        q_filter["is_18"] = True
+    else:
+        q_filter["is_18"] = {"$ne": True}
+    docs = await videos_col.find(
+        q_filter,
+        {"serial_num": 1, "title": 1, "content_type": 1, "category_name": 1}
+    ).sort("created_at", -1).limit(80).to_list(80)
+    items = [
+        {
+            "serial": d.get("serial_num", 0),
+            "title": d.get("title", ""),
+            "type": d.get("content_type", "video"),
+            "cat": d.get("category_name", "")
+        }
+        for d in docs
+    ]
+    if not include_18:
+        AI_CATALOG_CACHE["items"] = items
+        AI_CATALOG_CACHE["expires"] = time.time() + 60
+    return items
+
+async def ai_smart_movie_search(q: str, allow_18: bool, cfg: dict) -> list:
+    keys = [str(k).strip() for k in (cfg.get("groq_api_keys") or []) if str(k).strip()]
+    if not keys or len(q.strip()) < 2:
+        return []
+    cache_key = (q.strip().lower(), bool(allow_18))
+    cached = AI_SEARCH_CACHE.get(cache_key)
+    if cached and time.time() < cached["expires"]:
+        return cached["docs"]
+
+    catalog = await get_catalog_for_ai(include_18=allow_18)
+    catalog_txt = "\n".join(
+        f"#{c['serial']} | {c['title']} ({c['type']}{' - ' + c['cat'] if c['cat'] else ''})"
+        for c in catalog[:60]
+    )
+    sys_prompt = (
+        "You are a movie/series search translator for a Bengali/English database. "
+        "The user typed a query (possibly in Bengali, Banglish, or misspelled English). "
+        "Given the catalog below, return ONLY valid JSON with two keys:\n"
+        '{"serials": [list of matching integer serial numbers from catalog], "keywords": [list of 2-4 English title keywords translated from user query]}\n'
+        "No extra text."
+    )
+    user_msg = f"User query: {q}\n\nCatalog:\n{catalog_txt or 'Empty'}"
+    raw_txt, _, _ = await call_groq_chat(keys, sys_prompt, [{"role": "user", "content": user_msg}], max_tokens=160, temperature=0.2)
+    if not raw_txt:
+        return []
+
+    serials, keywords = [], []
+    m_json = re.search(r"\{[\s\S]*\}", raw_txt)
+    if m_json:
+        try:
+            parsed = json.loads(m_json.group(0))
+            for s in (parsed.get("serials") or []):
+                if isinstance(s, int) or (isinstance(s, str) and s.isdigit()):
+                    serials.append(int(s))
+            for k in (parsed.get("keywords") or []):
+                if isinstance(k, str) and len(k.strip()) >= 2:
+                    keywords.append(k.strip())
+        except Exception:
+            pass
+
+    or_clauses = []
+    if serials:
+        or_clauses.append({"serial_num": {"$in": serials}})
+    if keywords:
+        safe_kw = "|".join(re.escape(k) for k in keywords[:5])
+        or_clauses.append({"title": {"$regex": safe_kw, "$options": "i"}})
+    if not or_clauses:
+        return []
+
+    db_q = {
+        "is_published": {"$ne": False},
+        "is_18": True if allow_18 else {"$ne": True},
+        "$or": or_clauses
+    }
+    docs = await videos_col.find(db_q).sort("created_at", -1).limit(16).to_list(16)
+    if len(AI_SEARCH_CACHE) > 200:
+        AI_SEARCH_CACHE.clear()
+    AI_SEARCH_CACHE[cache_key] = {"docs": docs, "expires": time.time() + 90}
+    return docs
+
+async def maybe_trigger_ai_reply(user_name: str, user_text: str):
+    lock = get_ai_lock()
+    if lock.locked():
+        return
+    async with lock:
+        try:
+            cfg = await get_cached_settings()
+            if not cfg.get("chat_enabled", True) or not cfg.get("ai_chat_enabled", True):
+                return
+            keys = [str(k).strip() for k in (cfg.get("groq_api_keys") or []) if str(k).strip()]
+            if not keys:
+                return
+
+            cooldown = max(3, int(cfg.get("ai_cooldown_sec", 8)))
+            if (time.time() - AI_STATE["last_reply_ts"]) < cooldown:
+                return
+
+            bot_name = (cfg.get("ai_bot_name") or "তানহা").strip()
+            bot_style = (cfg.get("ai_bot_style") or "মিষ্টি, মজার ও হালকা রোমান্টিক").strip()
+            bot_avatar = (cfg.get("ai_bot_avatar") or "").strip()
+
+            catalog = await get_catalog_for_ai(include_18=False)
+            catalog_lines = ", ".join(
+                f"#{c['serial']} {c['title']} ({c['cat'] or c['type']})"
+                for c in catalog[:35]
+            )
+
+            recent_docs = await chat_col.find().sort("created_at", -1).limit(6).to_list(6)
+            recent_docs.reverse()
+            history_msgs = []
+            for d in recent_docs:
+                t = (d.get("text") or "").strip()
+                if not t:
+                    continue
+                if d.get("role") == "ai":
+                    history_msgs.append({"role": "assistant", "content": t})
+                else:
+                    history_msgs.append({"role": "user", "content": f"[{d.get('name', 'User')}]: {t}"})
+
+            if not recent_docs:
+                history_msgs.append({"role": "user", "content": f"[{user_name}]: {user_text}"})
+
+            sys_prompt = (
+                f"You are '{bot_name}', a real, playful, charming Bangladeshi girl chatting casually in Bengali inside a Telegram movie app group chat. "
+                f"Personality/Vibe: {bot_style}. "
+                f"Available movies/series in our app (NEVER invent any title/serial outside this list): [{catalog_lines or 'No movies yet'}].\n"
+                f"STRICT RULES:\n"
+                f"1) You are a real friend, NOT an AI or support bot. NEVER say 'ধন্যবাদ', 'দুঃখিত', 'আপনি', 'আর কী বলতে চান', or 'সাহায্য'.\n"
+                f"2) Always talk casually using 'তুমি' like real Bangladeshi friends chatting.\n"
+                f"3) Your reply MUST begin immediately with @{user_name} at the very first word, followed by a direct, natural reaction to what '{user_name}' just said (1-2 short sentences, max 30 words).\n"
+                f"4) If '{user_name}' asks about a movie/series, check the Available list above: if found, tell them the exact #serial and title to search in the Search bar; if NOT found, tell them to click the '📩 Request' button!\n"
+                f"5) Write ONLY in spoken Bangladeshi Bengali with 1-2 fitting emojis."
+            )
+
+            ai_reply, _, _ = await call_groq_chat(keys, sys_prompt, history_msgs)
+            if not ai_reply:
+                return
+
+            ai_reply = re.sub(r"^\[.*?\]:\s*", "", ai_reply).strip()
+            if not ai_reply.startswith(f"@{user_name}"):
+                ai_reply = re.sub(rf"\s*@{re.escape(user_name)}[,!:\s]*", " ", ai_reply).strip()
+                ai_reply = f"@{user_name} {ai_reply}".strip()
+            ai_reply = ai_reply[:350]
+            if not ai_reply:
+                return
+
+            await chat_col.insert_one({
+                "user_id": -1,
+                "name": bot_name[:28],
+                "role": "ai",
+                "avatar": bot_avatar,
+                "reply_to_name": user_name[:28],
+                "reply_to_text": user_text[:80],
+                "text": ai_reply,
+                "created_at": datetime.now(timezone.utc)
+            })
+            AI_STATE["last_reply_ts"] = time.time()
+            clear_chat_cache()
+        except Exception as e:
+            AI_STATE["last_error"] = str(e)
+
+# ---------------- FSM STATES (MUST BE DEFINED HERE) ----------------
+class UploadState(StatesGroup):
+    waiting_type = State()
+    waiting_category = State()
+    waiting_thumb = State()
+    waiting_title = State()
+    waiting_series_mode = State()
+    waiting_season_num = State()
+    waiting_ep_start = State()
+    waiting_existing_select = State()
+    waiting_old_search = State()  # BOT-05 Search Old Movies
+    batch_parts = State()
+    waiting_batch_season_num = State()
+    waiting_batch_ep_start = State()
+    waiting_schedule_day = State()
+    waiting_schedule_time = State()
+
+class SupportReplyState(StatesGroup):
+    waiting_reply = State()
+
+# ---------------- ANALYTICS & VISIT TRACKING ----------------
+async def track_analytics(method: str, country_code: str = ""):
+    key_map = {"ad": "monetag", "monetag": "monetag", "direct": "direct", "coin": "coin", "coin_all": "coin", "ad_all": "monetag", "share": "share", "vip": "vip"}
+    field = key_map.get(method, "other")
+    now_bd = bd_now()
+    today_bd = now_bd.strftime("%Y-%m-%d")
+    hr = f"{now_bd.hour:02d}"
+    inc_doc = {field: 1, f"hours.{hr}": 1}
+    if country_code:
+        inc_doc[f"countries.{country_code}"] = 1
+        if country_code in HIGH_CPM_CODES:
+            inc_doc[f"high_cpm_hours.{hr}"] = 1
+    await analytics_col.update_one({"date": today_bd}, {"$inc": inc_doc}, upsert=True)
+
+async def track_visit_time_geo(country_code: str = ""):
+    now_bd = bd_now()
+    today_bd = now_bd.strftime("%Y-%m-%d")
+    hr = f"{now_bd.hour:02d}"
+    inc_doc = {f"hours.{hr}": 1}
+    if country_code:
+        inc_doc[f"countries.{country_code}"] = 1
+        if country_code in HIGH_CPM_CODES:
+            inc_doc[f"high_cpm_hours.{hr}"] = 1
+    await analytics_col.update_one({"date": today_bd}, {"$inc": inc_doc}, upsert=True)
+
 # ---------------- DUAL CDN IMAGE PROCESSING & UPLOADER ----------------
 def process_image_bytes_to_webp(raw_bytes: bytes) -> bytes:
     bio = io.BytesIO(raw_bytes)
@@ -487,7 +966,6 @@ async def send_channel_notification(video_doc: dict):
         f"🔥 <b>Status:</b> New Upload"
     )
 
-    # Clean pre-computed plain category to avoid f-string syntax error
     plain_cat_name = str(video_doc.get("category_name", "")).strip()
     plain_cat_line = f"📂 Category: {plain_cat_name}\n" if plain_cat_name else ""
     caption_plain = (
@@ -2347,7 +2825,7 @@ async def api_chat_mute_user(target_uid: int, x_init_data: str = Header("")):
     await users_col.update_one({"user_id": target_uid}, {"$set": {"chat_muted": True}})
     await chat_col.delete_many({"user_id": target_uid})
     clear_chat_cache()
-    return {"ok": True}
+    return {"muted": new_val}
 
 @app.post("/api/chat/clear")
 async def api_chat_clear(request: Request):
@@ -2507,7 +2985,7 @@ async def admin_upload_ai_avatar(request: Request, x_admin_pass: str = Header(No
         im = Image.open(io.BytesIO(b)).convert("RGB")
         im.thumbnail((400, 400), Image.Resampling.LANCZOS)
         o = io.BytesIO()
-        im.save(o, format="JPEG", quality=90)
+        im.save(o, format="WEBP", quality=90)
         return o.getvalue()
     webp_av = await asyncio.to_thread(_resize_av, raw_bytes)
     try:
