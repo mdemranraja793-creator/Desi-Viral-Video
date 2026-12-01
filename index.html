@@ -103,9 +103,9 @@
     <div id="searchSuggestBox" class="hidden absolute left-4 right-4 top-full mt-1.5 glass rounded-2xl border border-cyan-400/30 shadow-2xl max-h-80 overflow-y-auto divide-y divide-white/5 z-50"></div>
   </div>
 
-  <!-- Sparkling Non-Scrolling English Category Pills -->
-  <div id="categoryWrap" class="px-4 mt-2.5">
-    <div id="categoryBar" class="flex flex-wrap gap-1.5 items-center"></div>
+  <!-- Category Pills (Touch-Friendly & Slightly Larger) -->
+  <div id="categoryWrap" class="px-4 mt-3">
+    <div id="categoryBar" class="flex flex-wrap gap-2 items-center"></div>
   </div>
 
   <!-- HOME VIEW -->
@@ -136,7 +136,7 @@
       <div id="trendingList" class="flex gap-3 overflow-x-auto no-scrollbar scroll-smooth snap-x pb-1"></div>
     </section>
 
-    <!-- Top Banner Ad Slot (Clean, No Box) -->
+    <!-- Top Banner Ad Slot -->
     <section id="nativeAdWrap" class="hidden"></section>
 
     <section>
@@ -254,7 +254,7 @@
     </div>
   </main>
 
-  <!-- EDGE-TO-EDGE VIDEO DETAIL & PARTS VIEW (100% BRIGHT FULL HD THUMBNAIL) -->
+  <!-- VIDEO DETAIL & PARTS VIEW -->
   <main id="detailView" class="hidden px-4 space-y-4">
     <div class="relative -mx-4">
       <img id="detThumb" class="w-full aspect-video object-cover" />
@@ -288,12 +288,8 @@
       </div>
     </div>
 
-    <!-- Detail Page Banner / Native Ad Slot (Clean, No Box) -->
     <div id="detailAdWrap" class="hidden space-y-2"></div>
-
-    <!-- Multi-Season Tabs (For Multi-Season Web Series) -->
     <div id="seasonTabs" class="hidden flex gap-2 overflow-x-auto no-scrollbar pt-1"></div>
-
     <div id="partTabs" class="flex gap-2 overflow-x-auto no-scrollbar pt-1"></div>
     <div id="partsList" class="space-y-2.5"></div>
   </main>
@@ -313,7 +309,7 @@
     </div>
   </div>
 
-  <!-- LIVE CHAT MODAL (WITH SMART AI & REPLY/MENTION) -->
+  <!-- LIVE CHAT MODAL -->
   <div id="chatModal" class="hidden fixed inset-0 z-50 bg-[#07090f]/95 backdrop-blur-md flex flex-col">
     <div class="glass px-4 py-3 flex items-center justify-between border-b border-white/10">
       <div class="flex items-center gap-2.5">
@@ -411,7 +407,7 @@
     </div>
   </div>
 
-  <!-- MYSTERY BOX PICK-1-OF-3 MODAL -->
+  <!-- MYSTERY BOX MODAL -->
   <div id="mysteryModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
     <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-4 text-center border border-amber-400/30">
       <div class="flex justify-between items-center">
@@ -438,7 +434,7 @@
     </div>
   </div>
 
-  <!-- Sleek Minimalist Bottom Navigation Bar -->
+  <!-- Bottom Navigation Bar -->
   <nav class="fixed bottom-0 inset-x-0 z-40 glass border-t border-white/10 px-2 py-1.5 flex justify-around items-center">
     <button onclick="switchTab('home', true, true)" id="nav-home" class="nav-item nav-active flex flex-col items-center px-3 py-1.5 text-[11px] font-bold">
       <span class="text-lg leading-none mb-0.5">🏠</span><span>Home</span>
@@ -539,8 +535,11 @@ function closeAllModals() {
 }
 
 function goBackOneStep() {
-  if (anyOverlayOpen() ||
-      !document.getElementById("detailView").classList.contains("hidden") ||
+  if (anyOverlayOpen()) {
+    closeAllModals();
+    return;
+  }
+  if (!document.getElementById("detailView").classList.contains("hidden") ||
       !document.getElementById("topView").classList.contains("hidden") ||
       !document.getElementById("historyView").classList.contains("hidden") ||
       !document.getElementById("savedView").classList.contains("hidden") ||
@@ -684,28 +683,30 @@ async function api(url, method="GET", body=null) {
   return data;
 }
 
+// Slightly Larger & Touch-Friendly Category Buttons
 function renderCategories() {
   const bar = document.getElementById("categoryBar");
   const cats = CONFIG.categories || [];
   const isAll = CUR_CAT === "all";
+  
   let html = `
-    <button onclick="selectCategory('all')" class="px-3 py-1 rounded-full text-[11px] font-extrabold tracking-wide transition active:scale-95 ${isAll
-      ? 'bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-500 text-white shadow-lg shadow-cyan-500/30 border border-white/25'
-      : 'bg-white/10 text-gray-200 border border-white/15'}">All</button>`;
+    <button onclick="selectCategory('all')" class="px-4 py-2 rounded-xl text-xs font-bold tracking-wide transition active:scale-95 shadow-sm ${isAll
+      ? 'bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-500 text-white shadow-cyan-500/25 border border-white/20'
+      : 'bg-white/10 text-gray-200 border border-white/10 hover:bg-white/15'}">All</button>`;
 
   for (const c of cats) {
     const active = CUR_CAT === c.id;
     let cls = "";
     if (c.is_18) {
       cls = active
-        ? "bg-gradient-to-r from-rose-500 to-pink-600 text-white shadow-lg shadow-rose-500/35 border border-rose-300/40"
-        : "bg-rose-500/15 text-rose-200 border border-rose-400/40";
+        ? "bg-gradient-to-r from-rose-500 to-pink-600 text-white shadow-rose-500/30 border border-rose-300/40"
+        : "bg-rose-500/15 text-rose-200 border border-rose-400/30 hover:bg-rose-500/20";
     } else {
       cls = active
-        ? "bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-500 text-white shadow-lg shadow-cyan-500/30 border border-white/25"
-        : "bg-white/10 text-gray-200 border border-white/15";
+        ? "bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-500 text-white shadow-cyan-500/25 border border-white/20"
+        : "bg-white/10 text-gray-200 border border-white/10 hover:bg-white/15";
     }
-    html += `<button onclick="selectCategory('${esc(c.id)}')" class="px-3 py-1 rounded-full text-[11px] font-extrabold tracking-wide transition active:scale-95 ${cls}">${esc(c.name)}</button>`;
+    html += `<button onclick="selectCategory('${esc(c.id)}')" class="px-4 py-2 rounded-xl text-xs font-bold tracking-wide transition active:scale-95 shadow-sm ${cls}">${esc(c.name)}</button>`;
   }
   bar.innerHTML = html;
 }
@@ -857,8 +858,8 @@ async function startLiveActivityLoop() {
 }
 
 function updateUserUI() {
-  document.getElementById("coinCount").innerText = USER.coins;
-  document.getElementById("profCoins").innerText = USER.coins;
+  document.getElementById("coinCount").innerText = USER.coins || 0;
+  document.getElementById("profCoins").innerText = USER.coins || 0;
   document.getElementById("profName").innerText = USER.name || "User";
   document.getElementById("profSavedCount").innerText = getSaved().length;
   document.getElementById("myWeeklyRefs").innerText = USER.weekly_refs || 0;
@@ -1148,7 +1149,7 @@ function buildCineCard(v, badgeText="") {
     </div>`;
 }
 
-// ---------------- LIVE INSTANT SEARCH DROPDOWN (1-2 CHARS) ----------------
+// ---------------- LIVE INSTANT SEARCH DROPDOWN ----------------
 function hideSearchSuggest() {
   document.getElementById("searchSuggestBox").classList.add("hidden");
 }
@@ -1195,6 +1196,7 @@ function renderSearchSuggestions(items, q, aiMatched=false) {
   box.classList.remove("hidden");
 }
 
+// Optimized Search Debounce
 function onSearchInput() {
   const q = document.getElementById("searchInput").value.trim();
   document.getElementById("clearSearchBtn").classList.toggle("hidden", !q);
@@ -1206,7 +1208,7 @@ function onSearchInput() {
     searchTimer = setTimeout(() => {
       _renderTabUI("home", false);
       loadVideos(true);
-    }, 150);
+    }, 250);
     return;
   }
 
@@ -1231,13 +1233,13 @@ function onSearchInput() {
         renderSearchSuggestions(res.items || [], q, Boolean(res.ai_matched));
       }
     } catch {}
-  }, 180);
+  }, 320);
 
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     _renderTabUI("home", false);
     loadVideos(true);
-  }, 600);
+  }, 700);
 }
 
 document.addEventListener("click", (ev) => {
@@ -1690,8 +1692,10 @@ async function unlockAllParts() {
   if (!confirm(`${CONFIG.unlock_all_coin_price} কয়েন দিয়ে সব ফাইল আনলক করবেন?`)) return;
   try {
     const res = await api("/api/unlock/complete", "POST", { initData, video_id: CUR_VID.id, part_num: 0, method: "coin_all" });
-    USER.coins = res.coins;
-    updateUserUI();
+    if (res.coins !== undefined) {
+      USER.coins = res.coins;
+      updateUserUI();
+    }
     CUR_VID = await api(`/api/video/${CUR_VID.id}`);
     recordHistory({
       id: CUR_VID.id,
@@ -1890,11 +1894,19 @@ document.addEventListener("visibilitychange", () => {
 
 async function unlockWithCoin() { await deliverVideo(CUR_PART, "coin"); }
 
+// Enhanced: Immediate Coin Sync in Frontend
 async function deliverVideo(partNum, method) {
   try {
     const res = await api("/api/unlock/complete", "POST", {
       initData, video_id: CUR_VID.id, part_num: partNum, method
     });
+    
+    // Instantly update user balance if coin was spent
+    if (method === "coin" && USER.coins !== undefined) {
+      USER.coins = Math.max(0, USER.coins - 10);
+      updateUserUI();
+    }
+
     recordHistory({
       id: CUR_VID.id,
       serial_num: CUR_VID.serial_num || 0,
@@ -1908,6 +1920,7 @@ async function deliverVideo(partNum, method) {
       parts_count: (CUR_VID.parts || []).length,
       views: CUR_VID.views || 0
     }, { last_part: partNum, unlocked: true });
+    
     tg.HapticFeedback.notificationOccurred("success");
     _closeUnlockUI();
     tg.openTelegramLink(res.bot_url);
@@ -1924,7 +1937,7 @@ function _closeUnlockUI() {
   document.getElementById("unlockModal").classList.add("hidden");
 }
 
-// ---------------- LIVE CHAT FUNCTIONS (WITH AI & REPLY/MENTION) ----------------
+// ---------------- LIVE CHAT FUNCTIONS ----------------
 async function openChatModal() {
   history.pushState({ view: "modal" }, "");
   tg.BackButton.show();
@@ -2099,6 +2112,7 @@ async function adminClearChat() {
 
 function openRequestModal() {
   history.pushState({ view: "modal" }, "");
+  tg.BackButton.show();
   document.getElementById("reqTitleInput").value = "";
   document.getElementById("requestModal").classList.remove("hidden");
 }
@@ -2113,6 +2127,7 @@ async function submitRequest() {
 
 function openSupportModal() {
   history.pushState({ view: "modal" }, "");
+  tg.BackButton.show();
   supPhotoBase64 = "";
   document.getElementById("supMsgInput").value = "";
   document.getElementById("supFileLabel").innerText = "📷 স্ক্রিনশট / ছবি যুক্ত করুন (ঐচ্ছিক)";
