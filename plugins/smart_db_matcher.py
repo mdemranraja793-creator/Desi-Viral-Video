@@ -14,8 +14,8 @@ from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
 PLUGIN_META = {
     "id": "smart_db_matcher",
     "name": "🗄️ Smart DB Auto-Matcher",
-    "version": "1.2",
-    "description": "সব রিকোয়েস্ট Admin ইনবক্সে পাঠানো, শেষ ১টি ফরওয়ার্ডে চ্যানেল ইনডেক্স, মিনি অ্যাপে লাইভ রিকোয়েস্ট লিস্ট + অটো-ডিলিট।",
+    "version": "1.3",
+    "description": "ল্যাঙ্গুয়েজ ডিটেকশনসহ ডাটাবেস ম্যাচিং, শেষ ১টি ফরওয়ার্ডে চ্যানেল ইনডেক্স, লাইভ রিকোয়েস্ট লিস্ট ও ১-ক্লিক আপলোড।",
     "default_enabled": True,
     "ui_slot": "profile_tools",
     "config_schema": [
@@ -34,10 +34,11 @@ WAITING_ADDDB_ADMINS = set()
 SCAN_CONTROL = {"stop": False, "task": None}
 
 STOP_WORDS = {
-    "movie", "movies", "full", "hd", "hindi", "bangla", "bengali", "dubbed",
+    "movie", "movies", "full", "hd", "hindi", "hin", "bangla", "bengali", "dubbed", "dub",
+    "english", "eng", "tamil", "telugu", "dual", "audio", "sub", "esub",
     "download", "video", "series", "web", "season", "episode", "please",
     "plz", "pls", "vai", "bhai", "bro", "sir", "upload", "need", "want",
-    "মুভি", "ভিডিও", "সিরিজ", "চাই", "দিন", "দেন", "ভাই", "আপলোড", "করুন", "হিন্দি", "বাংলা"
+    "মুভি", "ভিডিও", "সিরিজ", "চাই", "দিন", "দেন", "ভাই", "আপলোড", "করুন", "হিন্দি", "বাংলা", "ইংলিশ"
 }
 
 def _normalize_text(text: str) -> str:
@@ -50,6 +51,89 @@ def _extract_keywords(query: str) -> list:
     if not words:
         words = [w for w in norm.split() if len(w) >= 1]
     return words[:6]
+
+def _detect_language(file_name: str, caption: str) -> tuple:
+    raw = f"{file_name or ''} {caption or ''}"
+    norm = f" {_normalize_text(raw)} "
+
+    has_hin = bool(re.search(r"(?i)(?:hindi|হিন্দি)", raw) or re.search(r"\bhin\b", norm))
+    has_ban = bool(re.search(r"(?i)(?:bangla|bengali|বাংলা)", raw) or re.search(r"\b(?:ban|ben)\b", norm))
+    has_eng = bool(re.search(r"(?i)english", raw) or re.search(r"\beng\b", norm))
+    has_tam = bool(re.search(r"\b(?:tamil|tam)\b", norm))
+    has_tel = bool(re.search(r"\b(?:telugu|tel)\b", norm))
+    has_mal = bool(re.search(r"\b(?:malayalam|mal)\b", norm))
+    has_kan = bool(re.search(r"\b(?:kannada|kan)\b", norm))
+    has_kor = bool(re.search(r"\b(?:korean|kor)\b", norm))
+    has_jap = bool(re.search(r"\b(?:japanese|jap)\b", norm))
+    has_chi = bool(re.search(r"\b(?:chinese|mandarin)\b", norm))
+    has_pun = bool(re.search(r"\bpunjabi\b", norm))
+    has_dual = bool(re.search(r"\b(?:dual\s*audio|multi\s*audio|dual)\b", norm))
+    has_sub = bool(re.search(r"\b(?:esub|esubs|eng\s*sub|subtitle|subtitles|hcsub|sub)\b", norm))
+
+    lang_count = sum([has_hin, has_ban, has_eng, has_tam, has_tel, has_mal, has_kan, has_kor, has_jap, has_chi, has_pun])
+
+    if has_dual or lang_count >= 2:
+        if has_hin and has_ban:
+            badge, tag = "🎧 Dual (Hin+Ban)", "Hindi + Bangla"
+        elif has_hin and has_eng:
+            badge, tag = "🎧 Dual (Hin+Eng)", "Dual Audio"
+        elif has_hin:
+            badge, tag = "🎧 Multi (Hindi+)", "Hindi + Dual"
+        elif has_ban:
+            badge, tag = "🎧 Multi (Bangla+)", "Bangla + Dual"
+        else:
+            badge, tag = "🎧 Dual Audio", "Dual Audio"
+        return badge, tag
+
+    badge, tag = "", ""
+    if has_hin:
+        badge, tag = "🇮🇳 Hindi", "Hindi"
+    elif has_ban:
+        badge, tag = "🇧🇩 Bangla", "Bangla"
+    elif has_eng:
+        badge, tag = "🇺🇸 English", "English"
+    elif has_tam:
+        badge, tag = "Tamil", "Tamil"
+    elif has_tel:
+        badge, tag = "Telugu", "Telugu"
+    elif has_mal:
+        badge, tag = "Malayalam", "Malayalam"
+    elif has_kan:
+        badge, tag = "Kannada", "Kannada"
+    elif has_kor:
+        badge, tag = "🇰🇷 Korean", "Korean"
+    elif has_jap:
+        badge, tag = "🇯🇵 Japanese", "Japanese"
+    elif has_chi:
+        badge, tag = "🇨🇳 Chinese", "Chinese"
+    elif has_pun:
+        badge, tag = "Punjabi", "Punjabi"
+
+    if badge and has_sub:
+        return f"{badge} +Sub", tag
+    if badge:
+        return badge, tag
+    if has_sub:
+        return "📝 ESub", "ESub"
+    return "❓ অজানা", ""
+
+def _detect_requested_language(query: str) -> str:
+    q = f" {_normalize_text(query)} "
+    if re.search(r"(?i)(?:hindi|হিন্দি)", query) or re.search(r"\bhin\b", q):
+        return "Hindi"
+    if re.search(r"(?i)(?:bangla|bengali|বাংলা)", query) or re.search(r"\bban\b", q):
+        return "Bangla"
+    if re.search(r"(?i)(?:english|ইংলিশ)", query) or re.search(r"\beng\b", q):
+        return "English"
+    if re.search(r"\bdual\b", q):
+        return "Dual"
+    if re.search(r"\btamil\b", q):
+        return "Tamil"
+    if re.search(r"\btelugu\b", q):
+        return "Telugu"
+    if re.search(r"\bkorean\b", q):
+        return "Korean"
+    return ""
 
 def _get_configured_channel_ids(p_cfg: dict) -> list:
     raw = str(p_cfg.get("db_channels") or "")
@@ -92,6 +176,7 @@ def _build_video_doc(channel_id: int, message_id: int, msg: types.Message, detec
     w = getattr(v, "width", 0) or 0
     h = getattr(v, "height", 0) or 0
     q_lbl, q_rnk = detect_quality_fn(f_name, cap, w, h)
+    lang_badge, lang_tag = _detect_language(f_name, cap)
     display_name = (f_name or cap.splitlines()[0] if cap else "") or f"Video #{message_id}"
     search_txt = _normalize_text(f"{f_name} {cap}")
     return {
@@ -106,6 +191,8 @@ def _build_video_doc(channel_id: int, message_id: int, msg: types.Message, detec
         "duration": dur,
         "quality": q_lbl,
         "quality_rank": q_rnk,
+        "lang_badge": lang_badge,
+        "lang_tag": lang_tag,
         "indexed_at": datetime.now(timezone.utc)
     }
 
@@ -469,16 +556,18 @@ def setup(ctx):
         )
         await call.answer()
 
-    # ---------------- REQUEST SEARCH & ADMIN ALERT FLOW ----------------
-    async def _search_index_for_title(title: str, p_cfg: dict, cfg: dict) -> list:
+    # ---------------- REQUEST SEARCH & LANGUAGE-AWARE MATCHING ----------------
+    async def _search_index_for_title(title: str, p_cfg: dict, cfg: dict) -> tuple:
         db_chs = _get_configured_channel_ids(p_cfg)
         base_filter = {"channel_id": {"$in": db_chs}} if db_chs else {}
+        req_lang = _detect_requested_language(title)
         kws = _extract_keywords(title)
         matches = []
+
         if kws:
             and_conds = [{"search_text": {"$regex": re.escape(w), "$options": "i"}} for w in kws]
             q = {**base_filter, "$and": and_conds}
-            matches = await index_col.find(q).sort([("quality_rank", 1), ("message_id", -1)]).limit(15).to_list(15)
+            matches = await index_col.find(q).sort([("quality_rank", 1), ("message_id", -1)]).limit(25).to_list(25)
 
         if not matches and p_cfg.get("ai_match", True) and cfg.get("groq_api_keys"):
             call_groq = main_ns.get("call_groq_chat")
@@ -487,7 +576,7 @@ def setup(ctx):
                 if keys:
                     ai_txt, _, _ = await call_groq(
                         keys,
-                        "Translate/correct this movie request into 1-3 short English search keywords only. No punctuation or extra text.",
+                        "Translate/correct this movie request into 1-3 short English movie title keywords only. Omit language words. No punctuation.",
                         [{"role": "user", "content": title}],
                         max_tokens=30,
                         temperature=0.1
@@ -496,32 +585,81 @@ def setup(ctx):
                     if ai_kws:
                         and_conds = [{"search_text": {"$regex": re.escape(w), "$options": "i"}} for w in ai_kws]
                         q = {**base_filter, "$and": and_conds}
-                        matches = await index_col.find(q).sort([("quality_rank", 1), ("message_id", -1)]).limit(15).to_list(15)
-        return matches
+                        matches = await index_col.find(q).sort([("quality_rank", 1), ("message_id", -1)]).limit(25).to_list(25)
+
+        # Prioritize requested language at top, then quality rank
+        def _sort_key(m):
+            lb, lt = _detect_language(m.get("file_name", ""), m.get("caption", ""))
+            lang_prio = 1
+            if req_lang:
+                low_req = req_lang.lower()
+                if low_req in lt.lower() or low_req in lb.lower():
+                    lang_prio = 0
+            elif "hindi" in lt.lower() or "bangla" in lt.lower() or "dual" in lt.lower():
+                lang_prio = 0
+            qr = m.get("quality_rank") or 9999
+            return (lang_prio, qr, -(m.get("message_id", 0)))
+
+        matches.sort(key=_sort_key)
+        return matches[:12], req_lang
+
+    def _serialize_matched_files(matches: list) -> list:
+        files_data = []
+        for m in matches[:12]:
+            lb, lt = _detect_language(m.get("file_name", ""), m.get("caption", ""))
+            files_data.append({
+                "channel_id": m["channel_id"],
+                "message_id": m["message_id"],
+                "file_id": m["file_id"],
+                "file_name": m.get("file_name", ""),
+                "caption": m.get("caption", ""),
+                "display_name": m.get("display_name", "Video"),
+                "file_size": m.get("file_size", 0),
+                "duration": m.get("duration", 0),
+                "quality": m.get("quality", ""),
+                "quality_rank": m.get("quality_rank", 0),
+                "lang_badge": lb,
+                "lang_tag": lt
+            })
+        return files_data
 
     def _build_verify_ui(match_doc: dict):
         req_id = match_doc["req_id"]
         files = match_doc["files"]
         sel = set(match_doc["selected"])
+        req_lang = match_doc.get("req_lang", "")
         btns = []
+        lines = []
         for idx, f in enumerate(files):
             mark = "✅" if idx in sel else "❌"
-            q_txt = f"[{f['quality']}] " if f.get("quality") else ""
-            sz = f"({round(f.get('file_size', 0))}MB)"
-            lbl = f"{mark} {idx+1}. {q_txt}{f['display_name'][:26]} {sz}"
+            q_val = f.get("quality") or ""
+            lb = f.get("lang_badge") or "❓ অজানা"
+            sz = round(f.get("file_size", 0))
+            meta_parts = [x for x in [q_val, lb] if x]
+            meta_str = " | ".join(meta_parts)
+
+            lines.append(
+                f"<b>{idx+1}.</b> {html.escape(f['display_name'][:52])}\n"
+                f"   🗣️ <b>{html.escape(lb)}</b> • 🎞️ {html.escape(q_val or 'HD')} • 📦 {sz} MB"
+            )
+            btn_lbl = f"{mark} {idx+1}. [{meta_str}] ({sz}MB)"[:48]
             btns.append([
-                InlineKeyboardButton(text=lbl, callback_data=f"dbm_tog:{req_id}:{idx}"),
+                InlineKeyboardButton(text=btn_lbl, callback_data=f"dbm_tog:{req_id}:{idx}"),
                 InlineKeyboardButton(text="👁️ দেখুন", callback_data=f"dbm_prev:{req_id}:{idx}")
             ])
+
         btns.append([
             InlineKeyboardButton(text=f"🚀 কনফার্ম — আপলোড ({len(sel)} টি)", callback_data=f"dbm_go:{req_id}"),
             InlineKeyboardButton(text="❌ বাতিল", callback_data=f"dbm_ign:{req_id}")
         ])
+        lang_hint = f" (🎯 ইউজার চেয়েছে: <b>{html.escape(req_lang)}</b>)" if req_lang else ""
+        list_body = "\n".join(lines)
         txt = (
-            f"🔍 <b>ফাইল যাচাই করুন:</b>\n"
-            f"🎬 রিকোয়েস্ট: <b>{html.escape(match_doc['req_title'])}</b>\n"
+            f"🔍 <b>ফাইল ও ভাষা যাচাই করুন:</b>\n"
+            f"🎬 রিকোয়েস্ট: <b>{html.escape(match_doc['req_title'])}</b>{lang_hint}\n"
             f"👤 ইউজার: {html.escape(match_doc['req_user_name'])}\n\n"
-            f"ভুল ফাইল থাকলে ট্যাপ করে ❌ করুন অথবা <b>👁️ দেখুন</b> বাটনে চাপ দিয়ে ফাইলটি ইনবক্সে প্লে করে যাচাই করুন 👇"
+            f"{list_body[:2800]}\n\n"
+            f"<i>সন্দেহ থাকলে 👁️ চাপুন অথবা ভুল ভাষার ফাইল ট্যাপ করে ❌ করুন 👇</i>"
         )
         return txt, InlineKeyboardMarkup(inline_keyboard=btns)
 
@@ -536,30 +674,17 @@ def setup(ctx):
             return
         _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
         cfg = await ctx.get_settings()
-        matches = await _search_index_for_title(req.get("title", ""), p_cfg, cfg)
+        matches, req_lang = await _search_index_for_title(req.get("title", ""), p_cfg, cfg)
         if not matches:
             await call.answer("⚠️ এখনো ডাটাবেস চ্যানেলে কোনো ম্যাচ পাওয়া যায়নি!", show_alert=True)
             return
-        files_data = [
-            {
-                "channel_id": m["channel_id"],
-                "message_id": m["message_id"],
-                "file_id": m["file_id"],
-                "file_name": m.get("file_name", ""),
-                "caption": m.get("caption", ""),
-                "display_name": m.get("display_name", "Video"),
-                "file_size": m.get("file_size", 0),
-                "duration": m.get("duration", 0),
-                "quality": m.get("quality", ""),
-                "quality_rank": m.get("quality_rank", 0)
-            }
-            for m in matches[:12]
-        ]
+        files_data = _serialize_matched_files(matches)
         match_doc = {
             "req_id": req_id,
             "req_user_id": req.get("user_id"),
             "req_user_name": req.get("name", "User"),
             "req_title": req.get("title", ""),
+            "req_lang": req_lang,
             "files": files_data,
             "selected": list(range(len(files_data))),
             "status": "pending"
@@ -628,12 +753,13 @@ def setup(ctx):
             await call.answer("❌ ফাইল পাওয়া যায়নি!", show_alert=True)
             return
         f = match_doc["files"][idx]
+        lb = f.get("lang_badge") or "❓ অজানা"
         try:
             await ctx.bot.copy_message(
                 chat_id=call.from_user.id,
                 from_chat_id=f["channel_id"],
                 message_id=f["message_id"],
-                caption=f"👁️ <b>প্রিভিউ #{idx+1}:</b> {html.escape(f['display_name'])}\n📦 সাইজ: {f.get('file_size', 0)} MB",
+                caption=f"👁️ <b>প্রিভিউ #{idx+1}:</b> {html.escape(f['display_name'])}\n🗣️ ভাষা: <b>{html.escape(lb)}</b> • 📦 সাইজ: {f.get('file_size', 0)} MB",
                 parse_mode="HTML"
             )
             await call.answer("✅ প্রিভিউ পাঠানো হয়েছে!")
@@ -680,6 +806,7 @@ def setup(ctx):
         await call.answer()
 
         copied_parts = []
+        sel_langs = []
         for idx in sel:
             if idx >= len(match_doc["files"]):
                 continue
@@ -690,6 +817,9 @@ def setup(ctx):
                     from_chat_id=f["channel_id"],
                     message_id=f["message_id"]
                 )
+                lt = f.get("lang_tag") or ""
+                if lt and lt not in sel_langs:
+                    sel_langs.append(lt)
                 copied_parts.append({
                     "file_id": f["file_id"],
                     "message_id": copied.message_id,
@@ -708,10 +838,12 @@ def setup(ctx):
             await call.message.edit_text("❌ ফাইলগুলো কপি করা যায়নি! চ্যানেলে বটের পারমিশন চেক করুন।")
             return
 
+        lang_summary = sel_langs[0] if len(sel_langs) == 1 else (" / ".join(sel_langs[:2]) if sel_langs else "")
         await state.update_data(
             dbm_req_id=req_id,
             dbm_req_uid=match_doc.get("req_user_id"),
             dbm_req_title=match_doc.get("req_title", "Untitled"),
+            dbm_lang_tag=lang_summary,
             dbm_parts=copied_parts
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -724,8 +856,9 @@ def setup(ctx):
                 InlineKeyboardButton(text="❌ বাতিল", callback_data="dbm_ign:" + req_id)
             ]
         ])
+        lang_txt = f"\n🗣️ শনাক্তকৃত ভাষা: <b>{html.escape(lang_summary)}</b>" if lang_summary else ""
         await call.message.edit_text(
-            f"✅ <b>{len(copied_parts)}টি ফাইল</b> প্রস্তুত!\n\nএটি কোন ধরনের কনটেন্ট?",
+            f"✅ <b>{len(copied_parts)}টি ফাইল</b> প্রস্তুত!{lang_txt}\n\nএটি কোন ধরনের কনটেন্ট?",
             parse_mode="HTML", reply_markup=kb
         )
 
@@ -770,11 +903,20 @@ def setup(ctx):
     async def _ask_title_step(target_msg, state: FSMContext, edit_mode: bool):
         data = await state.get_data()
         sug_title = str(data.get("dbm_req_title") or "Untitled").strip()
+        lang_tag = str(data.get("dbm_lang_tag") or "").strip()
         await state.set_state(DbMatcherState.waiting_title)
-        kb = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text=f"✅ \"{sug_title[:28]}\" ব্যবহার করুন", callback_data="dbm_use_req_title")
-        ]])
-        txt = "✏️ এখন মুভির <b>Title</b> লিখুন (অথবা নিচের বাটনে চাপ দিয়ে রিকোয়েস্টের নামটিই ব্যবহার করুন):"
+
+        rows = []
+        if lang_tag and lang_tag.lower() not in sug_title.lower():
+            titled_with_lang = f"{sug_title} ({lang_tag})"
+            rows.append([InlineKeyboardButton(text=f"✅ \"{titled_with_lang[:30]}\" ব্যবহার করুন", callback_data="dbm_use_title_lang")])
+            rows.append([InlineKeyboardButton(text=f"📝 \"{sug_title[:28]}\" (ভাষা ছাড়া)", callback_data="dbm_use_req_title")])
+        else:
+            rows.append([InlineKeyboardButton(text=f"✅ \"{sug_title[:28]}\" ব্যবহার করুন", callback_data="dbm_use_req_title")])
+
+        kb = InlineKeyboardMarkup(inline_keyboard=rows)
+        lang_note = f"\n🗣️ ভাষা: <b>{html.escape(lang_tag)}</b>" if lang_tag else ""
+        txt = f"✏️ এখন মুভির <b>Title</b> লিখুন{lang_note}\n(অথবা নিচের রেডি বাটনে চাপুন):"
         if edit_mode:
             await target_msg.edit_text(txt, parse_mode="HTML", reply_markup=kb)
         else:
@@ -928,6 +1070,15 @@ def setup(ctx):
         else:
             await target_msg.reply(done_txt, parse_mode="HTML")
 
+    @ctx.bot_router.callback_query(DbMatcherState.waiting_title, F.data == "dbm_use_title_lang")
+    async def cb_dbm_use_title_lang(call: types.CallbackQuery, state: FSMContext):
+        data = await state.get_data()
+        sug = str(data.get("dbm_req_title") or "Untitled").strip()
+        lt = str(data.get("dbm_lang_tag") or "").strip()
+        title = f"{sug} ({lt})" if (lt and lt.lower() not in sug.lower()) else sug
+        await _publish_final_movie(call.message, state, title, edit_mode=True)
+        await call.answer()
+
     @ctx.bot_router.callback_query(DbMatcherState.waiting_title, F.data == "dbm_use_req_title")
     async def cb_dbm_use_req_title(call: types.CallbackQuery, state: FSMContext):
         data = await state.get_data()
@@ -952,7 +1103,6 @@ def setup(ctx):
             try:
                 enabled, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
                 if enabled:
-                    # Auto-expire old checked requests if configured
                     exp_mins = int(p_cfg.get("auto_expire_minutes") or 0)
                     if exp_mins > 0:
                         cutoff = datetime.now(timezone.utc) - timedelta(minutes=exp_mins)
@@ -970,7 +1120,6 @@ def setup(ctx):
                         if len(r_title) < 2:
                             continue
 
-                        # 1) Check if already exists in Mini App
                         kws = _extract_keywords(r_title)
                         already_live = None
                         if kws:
@@ -1007,29 +1156,15 @@ def setup(ctx):
                                     pass
                             continue
 
-                        # 2) Search in channel_index
-                        matches = await _search_index_for_title(r_title, p_cfg, cfg)
+                        matches, req_lang = await _search_index_for_title(r_title, p_cfg, cfg)
                         if matches:
-                            files_data = [
-                                {
-                                    "channel_id": m["channel_id"],
-                                    "message_id": m["message_id"],
-                                    "file_id": m["file_id"],
-                                    "file_name": m.get("file_name", ""),
-                                    "caption": m.get("caption", ""),
-                                    "display_name": m.get("display_name", "Video"),
-                                    "file_size": m.get("file_size", 0),
-                                    "duration": m.get("duration", 0),
-                                    "quality": m.get("quality", ""),
-                                    "quality_rank": m.get("quality_rank", 0)
-                                }
-                                for m in matches[:12]
-                            ]
+                            files_data = _serialize_matched_files(matches)
                             match_doc = {
                                 "req_id": req_id,
                                 "req_user_id": r_uid,
                                 "req_user_name": r_name,
                                 "req_title": r_title,
+                                "req_lang": req_lang,
                                 "files": files_data,
                                 "selected": list(range(len(files_data))),
                                 "status": "pending"
@@ -1037,19 +1172,20 @@ def setup(ctx):
                             await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
                             await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_match_count": len(files_data)}})
 
+                            langs_found = ", ".join(dict.fromkeys(f["lang_badge"] for f in files_data if f.get("lang_badge")))
                             kb = InlineKeyboardMarkup(inline_keyboard=[
-                                [InlineKeyboardButton(text=f"🔍 ফাইল যাচাই ও পোস্ট ({len(files_data)} টি)", callback_data=f"dbm_open:{req_id}")],
+                                [InlineKeyboardButton(text=f"🔍 ভাষা ও ফাইল যাচাই ({len(files_data)} টি)", callback_data=f"dbm_open:{req_id}")],
                                 [InlineKeyboardButton(text="❌ ডিলিট / ইগনোর", callback_data=f"dbm_ign:{req_id}")]
                             ])
                             alert_txt = (
                                 f"📩 <b>নতুন মুভি রিকোয়েস্ট ম্যাচ পাওয়া গেছে!</b>\n\n"
                                 f"👤 ইউজার: <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n"
                                 f"🎬 খুঁজেছে: <b>{html.escape(r_title)}</b>\n"
-                                f"📦 আপনার ডাটাবেস চ্যানেলে <b>{len(files_data)}টি Video ফাইল</b> পাওয়া গেছে!\n\n"
-                                f"ফাইলগুলো ঠিক আছে কি না যাচাই করে ১ ক্লিকে পোস্ট করতে নিচের বাটনে চাপুন 👇"
+                                f"📦 পাওয়া গেছে: <b>{len(files_data)}টি Video ফাইল</b>\n"
+                                f"🗣️ ভাষা: <b>{html.escape(langs_found or '❓ অজানা')}</b>\n\n"
+                                f"যাচাই করে ১ ক্লিকে পোস্ট করতে নিচের বাটনে চাপুন 👇"
                             )
                         else:
-                            # 3) Always notify Admins even when no match in DB channels yet!
                             kb = InlineKeyboardMarkup(inline_keyboard=[
                                 [
                                     InlineKeyboardButton(text="🔄 আবার খুঁজুন", callback_data=f"dbm_recheck:{req_id}"),
