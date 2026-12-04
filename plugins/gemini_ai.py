@@ -5,22 +5,22 @@ from aiogram.filters import Command
 
 PLUGIN_META = {
     "id": "gemini_ai",
-    "name": "✨ Google Gemini AI (AI Studio / Vertex)",
-    "version": "1.3",
-    "description": "AIza (AI Studio) ও AQ (Vertex Express) দুই ধরনের Gemini Key দিয়েই চ্যাট, সার্চ ও ম্যাচিং চালায় (অটো Groq ব্যাকআপসহ)।",
+    "name": "✨ Google Gemini AI (AI Studio)",
+    "version": "1.4",
+    "description": "AIza ও নতুন AQ দুই ধরনের Gemini Key দিয়েই চ্যাট, সার্চ ও ম্যাচিং চালায় (অটো Groq ব্যাকআপসহ)।",
     "default_enabled": True,
     "ui_slot": "",
     "config_schema": [
-        {"key": "gemini_keys", "label": "Gemini API Keys (AIza... বা AQ..., প্রতি লাইনে একটি)", "type": "textarea", "default": ""},
-        {"key": "preferred_model", "label": "মডেল নাম (যেমন: gemini-2.5-flash)", "type": "text", "default": "gemini-2.5-flash"},
+        {"key": "gemini_keys", "label": "Gemini API Keys (AQ... বা AIza..., প্রতি লাইনে একটি)", "type": "textarea", "default": ""},
+        {"key": "preferred_model", "label": "মডেল নাম (যেমন: gemini-flash-latest)", "type": "text", "default": "gemini-flash-latest"},
         {"key": "fallback_to_groq", "label": "Gemini ব্যর্থ হলে অটো Groq ব্যাকআপ চলবে?", "type": "boolean", "default": True}
     ]
 }
 
 GEMINI_FALLBACK_MODELS = [
+    "gemini-flash-latest",
     "gemini-2.5-flash",
-    "gemini-2.0-flash",
-    "gemini-1.5-flash"
+    "gemini-2.0-flash"
 ]
 
 _KEY_IDX = {"i": 0}
@@ -66,17 +66,13 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
     start_idx = _KEY_IDX["i"] % n_keys
     last_err = ""
 
-    transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
-    async with httpx.AsyncClient(timeout=15.0, transport=transport) as client:
+    async with httpx.AsyncClient(timeout=15.0) as client:
         for offset in range(n_keys):
             idx = (start_idx + offset) % n_keys
             key = keys[idx]
-            is_vertex_aq = key.startswith("AQ.")
-
-            base_headers = {
+            req_headers = {
                 "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                "X-goog-api-key": key
             }
 
             for mdl in models:
@@ -88,18 +84,12 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
                     gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
 
                 payload = {
-                    "systemInstruction": {"parts": [{"text": sys_prompt}]},
+                    "system_instruction": {"parts": [{"text": sys_prompt}]},
                     "contents": contents,
                     "generationConfig": gen_cfg
                 }
 
-                if is_vertex_aq:
-                    url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{mdl}:generateContent?key={key}"
-                    req_headers = base_headers
-                else:
-                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
-                    req_headers = {**base_headers, "x-goog-api-key": key}
-
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
                 try:
                     resp = await client.post(url, headers=req_headers, json=payload)
                     if resp.status_code == 400 and "thinkingConfig" in resp.text:
@@ -149,7 +139,7 @@ def setup(ctx):
         real_groq_keys = [k for k in (keys or []) if k and k != "__gemini_fallback__"]
 
         if gem_keys:
-            pref_mdl = str(p_cfg.get("preferred_model") or "gemini-2.5-flash").strip()
+            pref_mdl = str(p_cfg.get("preferred_model") or "gemini-flash-latest").strip()
             txt, err, mdl = await _call_gemini_api(gem_keys, pref_mdl, sys_prompt, history_msgs, max_tokens, temperature)
             if txt:
                 if isinstance(ai_state, dict):
@@ -181,7 +171,7 @@ def setup(ctx):
         if not gem_keys:
             await message.reply("⚠️ আগে <code>/admin</code> -> <b>🧩 প্লাগইনস</b> থেকে Gemini API Key সেভ করুন!", parse_mode="HTML")
             return
-        pref_mdl = str(p_cfg.get("preferred_model") or "gemini-2.5-flash").strip()
+        pref_mdl = str(p_cfg.get("preferred_model") or "gemini-flash-latest").strip()
         cfg = await ctx.get_settings()
         bot_name = (cfg.get("ai_bot_name") or "তানহা").strip()
         txt, err, mdl = await _call_gemini_api(
