@@ -6,7 +6,7 @@ from aiogram.filters import Command
 PLUGIN_META = {
     "id": "gemini_ai",
     "name": "✨ Google Gemini AI (AI Studio)",
-    "version": "1.0",
+    "version": "1.1",
     "description": "লাইভ চ্যাট, স্মার্ট সার্চ ও রিকোয়েস্ট ম্যাচিংয়ে Google AI Studio (Gemini) চালায় (লিমিট শেষে অটো Groq ব্যাকআপ)।",
     "default_enabled": True,
     "ui_slot": "",
@@ -113,8 +113,12 @@ def setup(ctx):
 
     async def smart_get_cached_settings() -> dict:
         cfg = await orig_get_cached_settings()
-        enabled, p_cfg = await ctx.get_plugin_config("gemini_ai")
-        if enabled and _parse_keys(p_cfg.get("gemini_keys", "")) and not cfg.get("groq_api_keys"):
+        p_saved = (cfg.get("plugins_config") or {}).get("gemini_ai") or {}
+        enabled = p_saved.get("enabled")
+        if enabled is None:
+            enabled = bool(PLUGIN_META.get("default_enabled", True))
+        gem_keys = _parse_keys(p_saved.get("gemini_keys", ""))
+        if enabled and gem_keys and not cfg.get("groq_api_keys"):
             return {**cfg, "groq_api_keys": ["__gemini_fallback__"]}
         return cfg
 
