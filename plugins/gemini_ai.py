@@ -6,19 +6,20 @@ from aiogram.filters import Command
 PLUGIN_META = {
     "id": "gemini_ai",
     "name": "✨ Google Gemini AI (AI Studio)",
-    "version": "1.5",
-    "description": "লাইভ অটো-মডেল ডিসকভারিসহ AQ ও AIza দুই ধরনের Gemini Key চালায় (অটো Groq ব্যাকআপসহ)।",
+    "version": "1.6",
+    "description": "ফাস্ট Gemini Flash (Thinking-Off ও Full Reply সহ) দিয়ে চ্যাট, সার্চ ও ম্যাচিং চালায় (অটো Groq ব্যাকআপ)।",
     "default_enabled": True,
     "ui_slot": "",
     "config_schema": [
         {"key": "gemini_keys", "label": "Gemini API Keys (AQ... বা AIza..., প্রতি লাইনে একটি)", "type": "textarea", "default": ""},
-        {"key": "preferred_model", "label": "মডেল নাম (ফাঁকা রাখলে অটো সেরা Flash মডেল নেবে)", "type": "text", "default": "gemini-flash-latest"},
+        {"key": "preferred_model", "label": "মডেল নাম (যেমন: gemini-2.5-flash)", "type": "text", "default": "gemini-2.5-flash"},
         {"key": "fallback_to_groq", "label": "Gemini ব্যর্থ হলে অটো Groq ব্যাকআপ চলবে?", "type": "boolean", "default": True}
     ]
 }
 
 _KEY_IDX = {"i": 0}
 _MODELS_CACHE = {"models": [], "expires": 0.0}
+_AI_STATS = {"gemini_ok": 0, "groq_ok": 0, "last_provider": "-", "last_ms": 0}
 
 def _parse_keys(raw: str) -> list:
     return [line.strip().strip('"').strip("'") for line in str(raw or "").splitlines() if line.strip()]
@@ -65,20 +66,22 @@ async def _get_live_gemini_models(client: httpx.AsyncClient, key: str, preferred
                     if not name or "generateContent" not in methods:
                         continue
                     low = name.lower()
-                    if any(skip in low for skip in ("tts", "image", "audio", "robotics", "computer-use", "embedding", "aqa", "lite")):
+                    if any(skip in low for skip in ("tts", "image", "audio", "robotics", "computer-use", "embedding", "aqa")):
                         continue
                     if "flash" in low:
                         flash_models.append(name)
 
                 def _rank(n: str):
                     nl = n.lower()
-                    if nl == "gemini-flash-latest":
+                    if nl == "gemini-2.5-flash":
                         return (0, nl)
-                    if "3" in nl and "flash" in nl:
+                    if nl == "gemini-2.5-flash-lite":
                         return (1, nl)
-                    if "2.5" in nl and "flash" in nl:
+                    if nl == "gemini-flash-latest":
                         return (2, nl)
-                    return (3, nl)
+                    if "3" in nl and "flash" in nl:
+                        return (3, nl)
+                    return (4, nl)
 
                 flash_models.sort(key=_rank)
                 if flash_models:
@@ -89,7 +92,7 @@ async def _get_live_gemini_models(client: httpx.AsyncClient, key: str, preferred
             pass
 
     if not cached:
-        cached = ["gemini-flash-latest", "gemini-2.5-flash"]
+        cached = ["gemini-2.5-flash", "gemini-flash-latest"]
 
     out = []
     pref = (preferred or "").strip()
@@ -106,7 +109,7 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
     start_idx = _KEY_IDX["i"] % n_keys
     errors = []
 
-    async with httpx.AsyncClient(timeout=18.0) as client:
+    async with httpx.AsyncClient(timeout=15.0) as client:
         for offset in range(n_keys):
             idx = (start_idx + offset) % n_keys
             key = keys[idx]
@@ -117,10 +120,17 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
             models = await _get_live_gemini_models(client, key, preferred_model)
 
             for mdl in models:
+                t0 = time.time()
                 gen_cfg = {
                     "temperature": float(temperature),
-                    "maxOutputTokens": max(int(max_tokens), 450)
+                    "maxOutputTokens": max(int(max_tokens), 1200)
                 }
+                low_m = mdl.lower()
+                if "2.5" in low_m:
+                    gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                elif "3" in low_m:
+                    gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+
                 payload = {
                     "system_instruction": {"parts": [{"text": sys_prompt}]},
                     "contents": contents,
@@ -130,6 +140,10 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
                 try:
                     resp = await client.post(url, headers=req_headers, json=payload)
+                    if resp.status_code == 400 and "thinking" in resp.text.lower():
+                        gen_cfg.pop("thinkingConfig", None)
+                        resp = await client.post(url, headers=req_headers, json=payload)
+
                     if resp.status_code == 200:
                         data = resp.json()
                         cands = data.get("candidates") or []
@@ -141,6 +155,7 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
                             txt = re.sub(r"<think>[\s\S]*?</think>", "", txt).strip()
                             if txt:
                                 _KEY_IDX["i"] = (idx + 1) % n_keys
+                                _AI_STATS["last_ms"] = int((time.time() - t0) * 1000)
                                 return txt, "", mdl
                         errors.append(f"{mdl}: Empty")
                     else:
@@ -175,9 +190,11 @@ def setup(ctx):
         real_groq_keys = [k for k in (keys or []) if k and k != "__gemini_fallback__"]
 
         if gem_keys:
-            pref_mdl = str(p_cfg.get("preferred_model") or "gemini-flash-latest").strip()
+            pref_mdl = str(p_cfg.get("preferred_model") or "gemini-2.5-flash").strip()
             txt, err, mdl = await _call_gemini_api(gem_keys, pref_mdl, sys_prompt, history_msgs, max_tokens, temperature)
             if txt:
+                _AI_STATS["gemini_ok"] += 1
+                _AI_STATS["last_provider"] = f"Gemini ({mdl})"
                 if isinstance(ai_state, dict):
                     ai_state["last_error"] = ""
                 return txt, "", mdl
@@ -187,7 +204,11 @@ def setup(ctx):
                 return "", err, ""
 
         if real_groq_keys and orig_call_groq:
-            return await orig_call_groq(real_groq_keys, sys_prompt, history_msgs, max_tokens=max_tokens, temperature=temperature)
+            txt, err, mdl = await orig_call_groq(real_groq_keys, sys_prompt, history_msgs, max_tokens=max_tokens, temperature=temperature)
+            if txt:
+                _AI_STATS["groq_ok"] += 1
+                _AI_STATS["last_provider"] = f"Groq ({mdl})"
+            return txt, err, mdl
         return "", "কোনো কার্যকর Gemini বা Groq API Key পাওয়া যায়নি!", ""
 
     if callable(orig_get_cached_settings):
@@ -208,22 +229,24 @@ def setup(ctx):
         if not gem_keys:
             await message.reply("⚠️ আগে <code>/admin</code> -> <b>🧩 প্লাগইনস</b> থেকে Gemini API Key সেভ করুন!", parse_mode="HTML")
             return
-        pref_mdl = str(p_cfg.get("preferred_model") or "gemini-flash-latest").strip()
+        pref_mdl = str(p_cfg.get("preferred_model") or "gemini-2.5-flash").strip()
         cfg = await ctx.get_settings()
         bot_name = (cfg.get("ai_bot_name") or "তানহা").strip()
         txt, err, mdl = await _call_gemini_api(
             gem_keys,
             pref_mdl,
             f"You are '{bot_name}', a warm playful Bangladeshi girl. Start with @রাকিব and reply casually in spoken Bangladeshi Bengali in 1 short sentence.",
-            [{"role": "user", "content": "[রাকিব]: হাই, কেমন আছো?"}],
-            max_tokens=200,
+            [{"role": "user", "content": "[রাকিব]: হাই, কেমন আছো? একটা মজার কথা বলো!"}],
+            max_tokens=300,
             temperature=0.85
         )
         if txt:
             await message.reply(
-                f"✅ <b>Google Gemini AI কাজ করছে!</b>\n\n"
-                f"• মডেল: <code>{html.escape(mdl)}</code>\n"
-                f"• উত্তর: {html.escape(txt)}",
+                f"✅ <b>Google Gemini AI সুপার ফাস্ট!</b>\n\n"
+                f"• মডেল: <code>{html.escape(mdl)}</code> ({_AI_STATS['last_ms']} ms)\n"
+                f"• উত্তর: {html.escape(txt)}\n\n"
+                f"📊 <b>চ্যাট হিস্ট্রি:</b> Gemini: <b>{_AI_STATS['gemini_ok']}</b> | Groq ব্যাকআপ: <b>{_AI_STATS['groq_ok']}</b>\n"
+                f"• সর্বশেষ উত্তর দিয়েছে: <code>{html.escape(_AI_STATS['last_provider'])}</code>",
                 parse_mode="HTML"
             )
         else:
