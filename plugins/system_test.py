@@ -8,8 +8,8 @@ from aiogram.filters import Command, CommandObject
 PLUGIN_META = {
     "id": "system_test",
     "name": "🧪 System Test",
-    "version": "1.1",
-    "description": "Plugin, DB, Mini App UI, Bot Router এবং Dual CDN Diagnostic টেস্ট প্লাগইন।",
+    "version": "1.2",
+    "description": "Plugin, DB, Mini App UI, Bot Router এবং Multi-CDN Diagnostic টেস্ট প্লাগইন।",
     "default_enabled": True,
     "ui_slot": "profile_tools",
     "config_schema": [
@@ -117,10 +117,9 @@ def setup(ctx):
         ]
 
         if not fid:
-            await wait_m.edit_text("\n".join(report) + "\n\n❌ টেলিগ্রাম ব্যাকআপ `thumb_file_id` না থাকায় ডাউনলোড সম্ভব নয়।", parse_mode="HTML")
+            await wait_m.edit_text("\n".join(report) + "\n\n❌ টেলিগ্রাম ব্যাকআপ `thumb_file_id` নেই।", parse_mode="HTML")
             return
 
-        # Step 1: Telegram download
         t0 = time.time()
         try:
             f_info = await asyncio.wait_for(ctx.bot.get_file(fid), timeout=12.0)
@@ -129,57 +128,92 @@ def setup(ctx):
             raw_bytes = bio.getvalue()
             report.append(f"• ১) TG Download: ✅ <b>{round(len(raw_bytes)/1024, 1)} KB</b> ({round(time.time()-t0, 2)}s)")
         except Exception as ex:
-            report.append(f"• ১) TG Download: ❌ <code>{html.escape(str(ex)[:120])}</code> ({round(time.time()-t0, 2)}s)")
+            report.append(f"• ১) TG Download: ❌ <code>{html.escape(str(ex)[:120])}</code>")
             await wait_m.edit_text("\n".join(report), parse_mode="HTML")
             return
 
-        # Step 2: Pillow processing
         t1 = time.time()
         try:
             proc_bytes = await asyncio.to_thread(_diag_process_image, raw_bytes)
             report.append(f"• ২) Pillow Process: ✅ <b>{round(len(proc_bytes)/1024, 1)} KB</b> ({round(time.time()-t1, 2)}s)")
         except Exception as ex:
-            report.append(f"• ২) Pillow Process: ❌ <code>{html.escape(str(ex)[:120])}</code> ({round(time.time()-t1, 2)}s)")
+            report.append(f"• ২) Pillow Process: ❌ <code>{html.escape(str(ex)[:120])}</code>")
             await wait_m.edit_text("\n".join(report), parse_mode="HTML")
             return
 
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-            "Accept": "application/json, text/plain, */*"
-        }
+        healed_url = ""
 
-        # Step 3: ImgBB test
+        # 3) ImgBB test
         imgbb_keys = [k.strip() for k in (os.getenv("IMGBB_API_KEY", "")).split(",") if k.strip()]
         t2 = time.time()
         if not imgbb_keys:
-            report.append("• ৩) ImgBB: ⚠️ <code>IMGBB_API_KEY</code> দেওয়া নেই")
+            report.append("• ৩) ImgBB: ⚠️ Key দেওয়া নেই")
         else:
             try:
-                async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
+                async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
                     r = await client.post(
                         "https://api.imgbb.com/1/upload",
                         data={"key": imgbb_keys[0]},
                         files={"image": ("thumb.jpg", io.BytesIO(proc_bytes), "image/jpeg")}
                     )
-                    txt_snip = html.escape(r.text.strip()[:110])
-                    report.append(f"• ৩) ImgBB (HTTP {r.status_code}, {round(time.time()-t2, 2)}s): <code>{txt_snip}</code>")
+                    if r.status_code == 200:
+                        d = r.json()
+                        if d.get("success") and "data" in d:
+                            healed_url = d["data"]["url"]
+                            report.append(f"• ৩) ImgBB: ✅ <b>OK</b> ({round(time.time()-t2, 2)}s)")
+                        else:
+                            report.append(f"• ৩) ImgBB: ❌ <code>{html.escape(r.text[:90])}</code>")
+                    else:
+                        report.append(f"• ৩) ImgBB (HTTP {r.status_code}, {round(time.time()-t2, 2)}s): ❌")
             except Exception as ex:
-                report.append(f"• ৩) ImgBB Error ({round(time.time()-t2, 2)}s): <code>{html.escape(repr(ex)[:120])}</code>")
+                report.append(f"• ৩) ImgBB Error: <code>{html.escape(repr(ex)[:90])}</code>")
 
-        # Step 4: Catbox test
+        # 4) Catbox clean request test (NO Origin/Referer)
         t3 = time.time()
         try:
-            cb_headers = {**headers, "Origin": "https://catbox.moe", "Referer": "https://catbox.moe/"}
-            async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=cb_headers) as client:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
                 r = await client.post(
                     "https://catbox.moe/user/api.php",
                     data={"reqtype": "fileupload"},
                     files={"fileToUpload": ("thumb.jpg", io.BytesIO(proc_bytes), "image/jpeg")}
                 )
-                txt_snip = html.escape(r.text.strip()[:110])
-                report.append(f"• ৪) Catbox (HTTP {r.status_code}, {round(time.time()-t3, 2)}s): <code>{txt_snip}</code>")
+                txt = r.text.strip()
+                if r.status_code == 200 and txt.startswith("http"):
+                    if not healed_url:
+                        healed_url = txt
+                    report.append(f"• ৪) Catbox (Clean): ✅ <b>OK</b> ({round(time.time()-t3, 2)}s)")
+                else:
+                    report.append(f"• ৪) Catbox (HTTP {r.status_code}, {round(time.time()-t3, 2)}s): <code>{html.escape(txt[:90])}</code>")
         except Exception as ex:
-            report.append(f"• ৪) Catbox Error ({round(time.time()-t3, 2)}s): <code>{html.escape(repr(ex)[:120])}</code>")
+            report.append(f"• ৪) Catbox Error: <code>{html.escape(repr(ex)[:90])}</code>")
+
+        # 5) Freeimage.host public API test (iili.io CDN)
+        t4 = time.time()
+        try:
+            async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+                r = await client.post(
+                    "https://freeimage.host/api/1/upload",
+                    data={"key": "6d207e02198a847aa98d0a2a901485a5", "format": "json"},
+                    files={"source": ("thumb.jpg", io.BytesIO(proc_bytes), "image/jpeg")}
+                )
+                if r.status_code == 200:
+                    d = r.json()
+                    img_url = ((d.get("image") or {}).get("url")) or ""
+                    if img_url:
+                        if not healed_url:
+                            healed_url = img_url
+                        report.append(f"• ৫) Freeimage.host: ✅ <b>OK</b> ({round(time.time()-t4, 2)}s)")
+                    else:
+                        report.append(f"• ৫) Freeimage.host: ❌ <code>{html.escape(r.text[:90])}</code>")
+                else:
+                    report.append(f"• ৫) Freeimage.host (HTTP {r.status_code}, {round(time.time()-t4, 2)}s): <code>{html.escape(r.text[:90])}</code>")
+        except Exception as ex:
+            report.append(f"• ৫) Freeimage.host Error: <code>{html.escape(repr(ex)[:90])}</code>")
+
+        if healed_url and not cur_url:
+            await ctx.videos_col.update_one({"_id": vid["_id"]}, {"$set": {"thumbnail": healed_url}})
+            ctx.clear_feed_cache()
+            report.append(f"\n🎉 <b>#193-এর থাম্বনেইল সাথে সাথেই ফিক্স করে সেভ করা হয়েছে!</b>")
 
         await wait_m.edit_text("\n".join(report), parse_mode="HTML")
 
