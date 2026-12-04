@@ -1,15 +1,15 @@
-import os, io, re, gc, html, time, hmac, hashlib, json, random, asyncio, urllib.parse, base64, ipaddress, fcntl
+import os, io, re, gc, html, time, hmac, hashlib, json, random, asyncio, urllib.parse, base64, ipaddress, fcntl, importlib.util
 from datetime import datetime, timedelta, timezone, date
 from contextlib import asynccontextmanager
 
 import httpx
 from PIL import Image, ImageFilter, ImageEnhance
 from bson import ObjectId
-from fastapi import FastAPI, Request, HTTPException, Header, BackgroundTasks
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Request, HTTPException, Header, BackgroundTasks, APIRouter
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from aiogram import Bot, Dispatcher, F, types
+from aiogram import Bot, Dispatcher, Router, F, types
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -20,13 +20,14 @@ from aiogram.exceptions import TelegramForbiddenError
 from db import (
     init_db, get_settings, users_col, videos_col,
     unlocks_col, trending_col, bot_msgs_col, settings_col,
-    analytics_col, requests_col, support_col, chat_col, activity_col
+    analytics_col, requests_col, support_col, chat_col, activity_col,
+    plugins_data_col
 )
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_IDS = [int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()]
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")
-IMGBB_API_KEY = os.getenv("IMGBB_API_KEY")
+IMGBB_API_KEY = os.getenv("IMGBB_API_KEY", "")
 STORAGE_CHANNEL_ID = int(os.getenv("STORAGE_CHANNEL_ID", "0"))
 MINI_APP_URL = os.getenv("MINI_APP_URL", "").rstrip("/")
 BOT_USERNAME = os.getenv("BOT_USERNAME", "")
@@ -56,6 +57,11 @@ COUNTRY_FLAGS = {
     "AU": "🇦🇺", "QA": "🇶🇦", "KW": "🇰🇼", "OM": "🇴🇲", "DE": "🇩🇪",
     "FR": "🇫🇷", "IT": "🇮🇹", "ES": "🇪🇸", "ID": "🇮🇩", "TR": "🇹🇷",
     "BH": "🇧🇭", "MV": "🇲🇻", "NP": "🇳🇵"
+}
+
+CDN_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*"
 }
 
 class MongoStorage(BaseStorage):
@@ -95,6 +101,8 @@ class MongoStorage(BaseStorage):
 fsm_col = users_col.database["fsm_states"]
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MongoStorage(fsm_col))
+plugin_bot_router = Router(name="plugins_bot_router")
+fallback_router = Router(name="fallback_spam_router")
 BOT_LOCK_FP = None
 
 def try_acquire_bot_lock() -> bool:
@@ -133,6 +141,7 @@ BOT_NOTICE_COOLDOWN = {}
 AD_SESSIONS = {}
 UPLOAD_LOCK = asyncio.Lock()
 AI_STATE = {"last_reply_ts": 0.0, "key_idx": 0, "lock": None, "last_error": ""}
+LOADED_PLUGINS = {}
 
 async def get_cached_settings() -> dict:
     if SETTINGS_CACHE["data"] is not None and time.time() < SETTINGS_CACHE["expires"]:
@@ -802,7 +811,7 @@ async def maybe_trigger_ai_reply(user_name: str, user_text: str):
         except Exception as e:
             AI_STATE["last_error"] = str(e)
 
-# ---------------- FSM STATES (MUST BE DEFINED HERE) ----------------
+# ---------------- FSM STATES ----------------
 class UploadState(StatesGroup):
     waiting_type = State()
     waiting_category = State()
@@ -847,70 +856,93 @@ async def track_visit_time_geo(country_code: str = ""):
             inc_doc[f"high_cpm_hours.{hr}"] = 1
     await analytics_col.update_one({"date": today_bd}, {"$inc": inc_doc}, upsert=True)
 
-# ---------------- DUAL CDN IMAGE PROCESSING & UPLOADER ----------------
+# ---------------- OPTIMIZED DUAL CDN IMAGE PROCESSING & UPLOADER ----------------
 def process_image_bytes_to_webp(raw_bytes: bytes) -> bytes:
     bio = io.BytesIO(raw_bytes)
     img = Image.open(bio).convert("RGB")
+    img.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
     target_w, target_h = 1280, 720
 
     bg = img.copy()
     bg_ratio = max(target_w / bg.width, target_h / bg.height)
-    bg = bg.resize((int(bg.width * bg_ratio), int(bg.height * bg_ratio)), Image.Resampling.LANCZOS)
-    left = (bg.width - target_w) // 2
-    top = (bg.height - target_h) // 2
-    bg = bg.crop((left, top, left + target_w, top + target_h)).filter(ImageFilter.GaussianBlur(28))
+    bg = bg.resize((max(1, int(bg.width * bg_ratio)), max(1, int(bg.height * bg_ratio))), Image.Resampling.LANCZOS)
+    left = max(0, (bg.width - target_w) // 2)
+    top = max(0, (bg.height - target_h) // 2)
+    bg = bg.crop((left, top, left + target_w, top + target_h)).filter(ImageFilter.GaussianBlur(22))
 
     fg_ratio = min(target_w / img.width, target_h / img.height)
-    fg = img.resize((int(img.width * fg_ratio), int(img.height * fg_ratio)), Image.Resampling.LANCZOS)
-    fg = fg.filter(ImageFilter.UnsharpMask(radius=1.2, percent=115, threshold=2))
-    fg = ImageEnhance.Brightness(fg).enhance(1.04)
-    fg = ImageEnhance.Contrast(fg).enhance(1.06)
-    fg = ImageEnhance.Color(fg).enhance(1.08)
+    fg = img.resize((max(1, int(img.width * fg_ratio)), max(1, int(img.height * fg_ratio))), Image.Resampling.LANCZOS)
+    fg = fg.filter(ImageFilter.UnsharpMask(radius=1.1, percent=110, threshold=2))
+    fg = ImageEnhance.Brightness(fg).enhance(1.03)
+    fg = ImageEnhance.Contrast(fg).enhance(1.05)
+    fg = ImageEnhance.Color(fg).enhance(1.06)
     bg.paste(fg, ((target_w - fg.width) // 2, (target_h - fg.height) // 2))
 
     out = io.BytesIO()
-    bg.save(out, format="JPEG", quality=92, optimize=True)
+    bg.save(out, format="JPEG", quality=85, optimize=True)
     res_bytes = out.getvalue()
     del img, bg, fg
     gc.collect()
     return res_bytes
 
 async def upload_webp_to_imgbb(img_bytes: bytes) -> str:
-    if not IMGBB_API_KEY:
+    keys = [k.strip() for k in (IMGBB_API_KEY or "").split(",") if k.strip()]
+    if not keys:
         raise RuntimeError("IMGBB_API_KEY missing")
-    async with httpx.AsyncClient(timeout=25) as client:
-        resp = await client.post(
-            "https://api.imgbb.com/1/upload",
-            data={"key": IMGBB_API_KEY},
-            files={"image": ("thumb.jpg", io.BytesIO(img_bytes), "image/jpeg")}
-        )
-        data = resp.json()
-        if not data.get("success") or "data" not in data:
-            raise RuntimeError("ImgBB upload failed or rate-limited")
-        return data["data"]["url"]
+    last_err = "ImgBB failed"
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=CDN_HEADERS) as client:
+        for key in keys:
+            try:
+                resp = await client.post(
+                    "https://api.imgbb.com/1/upload",
+                    data={"key": key},
+                    files={"image": ("thumb.jpg", io.BytesIO(img_bytes), "image/jpeg")}
+                )
+                if resp.status_code != 200:
+                    last_err = f"ImgBB HTTP {resp.status_code}"
+                    continue
+                try:
+                    data = resp.json()
+                except Exception:
+                    last_err = "ImgBB returned non-JSON response"
+                    continue
+                if data.get("success") and "data" in data:
+                    return data["data"]["url"]
+                last_err = (data.get("error") or {}).get("message") or "ImgBB error"
+            except Exception as ex:
+                last_err = str(ex)
+    raise RuntimeError(last_err)
 
 async def upload_to_catbox(img_bytes: bytes) -> str:
-    async with httpx.AsyncClient(timeout=30) as client:
+    catbox_headers = {
+        **CDN_HEADERS,
+        "Origin": "https://catbox.moe",
+        "Referer": "https://catbox.moe/"
+    }
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=catbox_headers) as client:
         data = {"reqtype": "fileupload"}
         files = {"fileToUpload": ("thumb.jpg", io.BytesIO(img_bytes), "image/jpeg")}
         resp = await client.post("https://catbox.moe/user/api.php", data=data, files=files)
         res_text = resp.text.strip()
         if resp.status_code == 200 and res_text.startswith("http"):
             return res_text
-        raise RuntimeError(f"Catbox error: {res_text[:80]}")
+        raise RuntimeError(f"Catbox HTTP {resp.status_code}: {res_text[:80]}")
 
 async def upload_to_any_cdn(img_bytes: bytes) -> str:
+    errors = []
     if IMGBB_API_KEY:
         try:
             return await upload_webp_to_imgbb(img_bytes)
         except Exception as e:
+            errors.append(f"ImgBB: {e}")
             print(f"[CDN Failover] ImgBB error: {e}. Switching to Catbox Backup...")
 
     try:
         return await upload_to_catbox(img_bytes)
     except Exception as e:
+        errors.append(f"Catbox: {e}")
         print(f"[CDN Failover] Catbox error: {e}")
-        raise RuntimeError("All external image servers are currently busy. Will auto-heal soon.")
+        raise RuntimeError(" | ".join(errors) or "All external image servers are currently busy.")
 
 async def process_and_upload_thumb(file_id: str) -> str:
     file = await bot.get_file(file_id)
@@ -919,7 +951,7 @@ async def process_and_upload_thumb(file_id: str) -> str:
     processed_bytes = await asyncio.to_thread(process_image_bytes_to_webp, bio.getvalue())
     return await upload_to_any_cdn(processed_bytes)
 
-# ---------------- BULLETPROOF NOTIFICATION DISPATCHER (SYNTAX-SAFE) ----------------
+# ---------------- BULLETPROOF NOTIFICATION DISPATCHER ----------------
 async def send_channel_notification(video_doc: dict):
     cfg = await get_cached_settings()
     notif_ch = str(cfg.get("notification_channel_id", "")).strip()
@@ -1007,7 +1039,6 @@ async def send_channel_notification(video_doc: dict):
         photo_candidates.append(video_doc["thumbnail"])
 
     sent_success = False
-
     for photo_src in photo_candidates:
         try:
             await bot.send_photo(
@@ -1030,7 +1061,6 @@ async def send_channel_notification(video_doc: dict):
                 parse_mode="HTML",
                 reply_markup=kb
             )
-            sent_success = True
         except Exception as e_txt:
             print(f"[Notif Warning] HTML Text message failed: {e_txt}. Sending as plain text...")
             try:
@@ -1040,11 +1070,9 @@ async def send_channel_notification(video_doc: dict):
                     parse_mode=None,
                     reply_markup=kb
                 )
-                sent_success = True
             except Exception as e_crit:
                 print(f"[Notif Critical Error] All notification attempts failed: {e_crit}")
 
-# BOT-02: Preserve original upload date on auto repost
 async def repost_video_doc(vid: dict, now: datetime):
     set_fields = {
         "is_published": True,
@@ -1754,7 +1782,206 @@ async def handle_ep_start_num(message: types.Message, state: FSMContext):
     mode = data.get("series_mode") or "episode"
     await create_video_and_enter_batch(message, state, start_num=int(raw), season_num=s_num, series_mode=mode, edit_mode=False)
 
-# ---------------- BOT-05: ADD TO EXISTING (PAGINATED & SEARCHABLE) ----------------
+# ---------------- BATCH SEASON SWITCH & SCHEDULE HANDLERS ----------------
+@dp.callback_query(F.data.startswith("switch_season:"))
+async def cb_switch_season(call: types.CallbackQuery, state: FSMContext):
+    if call.from_user.id not in ADMIN_IDS:
+        return
+    vid_id = call.data.split(":", 1)[1]
+    data = await state.get_data()
+    cur_s = int(data.get("cur_season") or 1)
+    next_s = cur_s + 1
+    await state.update_data(target_vid_id=vid_id)
+    await state.set_state(UploadState.waiting_batch_season_num)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"➕ Season {next_s:02d} চালু করুন", callback_data=f"batch_snum:{next_s}:{vid_id}")],
+        [InlineKeyboardButton(text="← ফিরে যান", callback_data=f"batch_cancel:{vid_id}")]
+    ])
+    await call.message.edit_text(
+        f"📺 <b>কোন Season আপলোড করবেন?</b>\nনম্বর লিখুন (যেমন: <code>2</code>) অথবা নিচের বাটনে চাপুন:",
+        parse_mode="HTML", reply_markup=kb
+    )
+    await safe_call_answer(call)
+
+async def apply_batch_season_switch(target_msg, state: FSMContext, vid_id: str, s_num: int, edit_mode: bool):
+    vid = await videos_col.find_one({"_id": ObjectId(vid_id)}) if ObjectId.is_valid(vid_id) else None
+    if not vid:
+        await state.clear()
+        txt = "⚠️ ভিডিও পাওয়া যায়নি।"
+        await (target_msg.edit_text(txt) if edit_mode else target_msg.reply(txt))
+        return
+    parts = list(vid.get("parts", []))
+    existing_eps = [p.get("ep_num", p.get("part_num", 0)) for p in parts if p.get("season", 0) == s_num and not p.get("is_season_complete")]
+    next_ep = (max(existing_eps) + 1) if existing_eps else 1
+    data = await state.get_data()
+    s_mode = data.get("series_mode") or vid.get("series_mode") or "episode"
+    await state.update_data(target_vid_id=vid_id, cur_season=s_num, ep_cursor=next_ep, series_mode=s_mode)
+
+    if s_mode == "season_complete":
+        await state.set_state(UploadState.batch_parts)
+        is_pub = vid.get("is_published", False) is not False
+        kb = build_publish_keyboard(vid_id, is_published=is_pub, content_type="series", series_mode=s_mode, cur_season=s_num)
+        txt = f"✅ এখন <b>Season {s_num:02d}</b> সিলেক্ট আছে। পরবর্তী ফাইল পাঠান 👇"
+        await (target_msg.edit_text(txt, parse_mode="HTML", reply_markup=kb) if edit_mode else target_msg.reply(txt, parse_mode="HTML", reply_markup=kb))
+        return
+
+    await state.set_state(UploadState.waiting_batch_ep_start)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"1️⃣ Episode {next_ep:02d} থেকে শুরু", callback_data=f"batch_ep:{next_ep}:{vid_id}")]
+    ])
+    txt = f"🔢 <b>Season {s_num:02d}</b>-এর এপিসোড কত নম্বর থেকে শুরু হবে? (লিখুন অথবা বাটনে চাপুন):"
+    await (target_msg.edit_text(txt, parse_mode="HTML", reply_markup=kb) if edit_mode else target_msg.reply(txt, parse_mode="HTML", reply_markup=kb))
+
+@dp.callback_query(UploadState.waiting_batch_season_num, F.data.startswith("batch_snum:"))
+async def cb_batch_snum(call: types.CallbackQuery, state: FSMContext):
+    _, s_str, vid_id = call.data.split(":", 2)
+    await apply_batch_season_switch(call.message, state, vid_id, int(s_str), edit_mode=True)
+    await safe_call_answer(call)
+
+@dp.message(UploadState.waiting_batch_season_num, F.text)
+async def handle_batch_snum_text(message: types.Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    bn_map = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+    raw = (message.text or "").translate(bn_map).strip()
+    if not raw.isdigit() or int(raw) < 1:
+        await message.reply("⚠️ সঠিক Season নম্বর লিখুন!")
+        return
+    data = await state.get_data()
+    vid_id = data.get("target_vid_id", "")
+    await apply_batch_season_switch(message, state, vid_id, int(raw), edit_mode=False)
+
+@dp.callback_query(UploadState.waiting_batch_ep_start, F.data.startswith("batch_ep:"))
+async def cb_batch_ep_start(call: types.CallbackQuery, state: FSMContext):
+    _, ep_str, vid_id = call.data.split(":", 2)
+    data = await state.get_data()
+    s_num = int(data.get("cur_season") or 1)
+    s_mode = data.get("series_mode") or "episode"
+    vid = await videos_col.find_one({"_id": ObjectId(vid_id)}) if ObjectId.is_valid(vid_id) else None
+    is_pub = (vid.get("is_published", False) is not False) if vid else False
+    await state.update_data(ep_cursor=int(ep_str))
+    await state.set_state(UploadState.batch_parts)
+    kb = build_publish_keyboard(vid_id, is_published=is_pub, content_type="series", series_mode=s_mode, cur_season=s_num)
+    await call.message.edit_text(
+        f"✅ এখন <b>Season {s_num:02d} • Episode {int(ep_str):02d}</b> থেকে শুরু হবে। ভিডিও ফাইল পাঠান 👇",
+        parse_mode="HTML", reply_markup=kb
+    )
+    await safe_call_answer(call)
+
+@dp.message(UploadState.waiting_batch_ep_start, F.text)
+async def handle_batch_ep_start_text(message: types.Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    bn_map = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+    raw = (message.text or "").translate(bn_map).strip()
+    if not raw.isdigit() or int(raw) < 1:
+        await message.reply("⚠️ সঠিক এপিসোড নম্বর লিখুন!")
+        return
+    data = await state.get_data()
+    vid_id = data.get("target_vid_id", "")
+    s_num = int(data.get("cur_season") or 1)
+    s_mode = data.get("series_mode") or "episode"
+    vid = await videos_col.find_one({"_id": ObjectId(vid_id)}) if ObjectId.is_valid(vid_id) else None
+    is_pub = (vid.get("is_published", False) is not False) if vid else False
+    await state.update_data(ep_cursor=int(raw))
+    await state.set_state(UploadState.batch_parts)
+    kb = build_publish_keyboard(vid_id, is_published=is_pub, content_type="series", series_mode=s_mode, cur_season=s_num)
+    await message.reply(
+        f"✅ এখন <b>Season {s_num:02d} • Episode {int(raw):02d}</b> থেকে শুরু হবে। ভিডিও ফাইল পাঠান 👇",
+        parse_mode="HTML", reply_markup=kb
+    )
+
+@dp.callback_query(F.data.startswith("batch_cancel:"))
+async def cb_batch_cancel(call: types.CallbackQuery, state: FSMContext):
+    if call.from_user.id not in ADMIN_IDS:
+        return
+    vid_id = call.data.split(":", 1)[1]
+    vid = await videos_col.find_one({"_id": ObjectId(vid_id)}) if ObjectId.is_valid(vid_id) else None
+    if not vid:
+        await state.clear()
+        await safe_call_answer(call, "ভিডিও পাওয়া যায়নি!", show_alert=True)
+        return
+    data = await state.get_data()
+    ctype = vid.get("content_type", "video")
+    is_pub = vid.get("is_published", False) is not False
+    s_mode = data.get("series_mode") or vid.get("series_mode") or ""
+    cur_s = int(data.get("cur_season") or 1)
+    await state.set_state(UploadState.batch_parts)
+    kb = build_publish_keyboard(vid_id, is_published=is_pub, content_type=ctype, series_mode=s_mode, cur_season=cur_s)
+    await call.message.edit_text("আরও ফাইল থাকলে পাঠান অথবা নিচের বাটন ব্যবহার করুন 👇", reply_markup=kb)
+    await safe_call_answer(call)
+
+@dp.callback_query(F.data.startswith("schedule_upload:"))
+async def cb_schedule_upload(call: types.CallbackQuery, state: FSMContext):
+    if call.from_user.id not in ADMIN_IDS:
+        return
+    vid_id = call.data.split(":", 1)[1]
+    await state.update_data(sched_vid_id=vid_id)
+    await state.set_state(UploadState.waiting_schedule_day)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="📅 আজ (Today)", callback_data=f"sched_day:today:{vid_id}"),
+            InlineKeyboardButton(text="📅 আগামীকাল (Tomorrow)", callback_data=f"sched_day:tomorrow:{vid_id}")
+        ],
+        [InlineKeyboardButton(text="🟢 এখনই পাবলিশ করুন", callback_data=f"finish_upload:{vid_id}")]
+    ])
+    await call.message.edit_text(
+        "⏰ <b>কোন দিন পাবলিশ করতে চান?</b>\nনিচ থেকে বেছে নিন:",
+        parse_mode="HTML", reply_markup=kb
+    )
+    await safe_call_answer(call)
+
+@dp.callback_query(UploadState.waiting_schedule_day, F.data.startswith("sched_day:"))
+async def cb_schedule_day(call: types.CallbackQuery, state: FSMContext):
+    _, day_key, vid_id = call.data.split(":", 2)
+    base_d = bd_now().date() if day_key == "today" else (bd_now().date() + timedelta(days=1))
+    await state.update_data(sched_vid_id=vid_id, sched_base_date=base_d.isoformat())
+    await state.set_state(UploadState.waiting_schedule_time)
+    await call.message.edit_text(
+        "🕒 <b>বাংলাদেশ সময় অনুযায়ী কখন পাবলিশ হবে তা লিখুন:</b>\n\n"
+        "উদাহরণ:\n"
+        "• <code>9:30 PM</code> বা <code>10:00 AM</code>\n"
+        "• <code>রাত ১০টা</code> বা <code>বিকাল ৫:৩০</code>\n"
+        "• <code>2 ঘন্টা পর</code> বা <code>30 মিনিট পর</code>\n"
+        "• <code>25-05 8:00 PM</code>",
+        parse_mode="HTML"
+    )
+    await safe_call_answer(call)
+
+@dp.message(UploadState.waiting_schedule_time, F.text)
+async def handle_schedule_time(message: types.Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    data = await state.get_data()
+    vid_id = data.get("sched_vid_id", "")
+    base_str = data.get("sched_base_date")
+    base_d = date.fromisoformat(base_str) if base_str else bd_now().date()
+
+    dt_bd, shifted = parse_bd_ampm_time(message.text, base_d)
+    if not dt_bd:
+        await message.reply("⚠️ সময়টি বুঝতে পারিনি! যেমন লিখুন: <code>9:30 PM</code> বা <code>রাত ১০টা</code> বা <code>2 ঘন্টা পর</code>", parse_mode="HTML")
+        return
+
+    pub_utc = dt_bd.astimezone(timezone.utc)
+    if not ObjectId.is_valid(vid_id):
+        await state.clear()
+        await message.reply("⚠️ ভিডিও পাওয়া যায়নি!")
+        return
+
+    await videos_col.update_one(
+        {"_id": ObjectId(vid_id)},
+        {"$set": {"is_published": False, "publish_at": pub_utc}}
+    )
+    clear_feed_cache()
+    await state.clear()
+    shift_note = "\n<i>(সময়টি আজ পেরিয়ে যাওয়ায় আগামীকালের জন্য সেট করা হয়েছে)</i>" if shifted else ""
+    await message.reply(
+        f"✅ <b>ভিডিও শিডিউল সম্পন্ন হয়েছে!</b>\n\n"
+        f"⏰ পাবলিশ সময় (BD): <b>{format_bd_ampm(pub_utc)}</b>{shift_note}",
+        parse_mode="HTML"
+    )
+
+# ---------------- ADD TO EXISTING (PAGINATED & SEARCHABLE) ----------------
 PAGE_SIZE = 6
 
 @dp.callback_query(F.data.startswith("up_old_pg_"))
@@ -1932,7 +2159,7 @@ async def _delete_after_delay(chat_id: int, message_id: int, delay: int = 10):
     except Exception:
         pass
 
-@dp.message()
+@fallback_router.message()
 async def cleanup_spam(message: types.Message):
     if message.from_user.id in ADMIN_IDS:
         return
@@ -2043,19 +2270,19 @@ async def auto_repost_worker():
         await asyncio.sleep(900)
 
 async def auto_thumb_healer_worker():
-    # Smart Self-Healing for Movie & Series Posters
-    await asyncio.sleep(45)
+    await asyncio.sleep(15)
     while True:
         try:
             query = {
                 "$or": [
                     {"thumbnail": ""},
+                    {"thumbnail": None},
                     {"thumbnail": {"$exists": False}},
                     {"thumbnail": {"$regex": "placeholder", "$options": "i"}}
                 ],
                 "thumb_file_id": {"$exists": True, "$ne": ""}
             }
-            broken_vids = await videos_col.find(query).limit(3).to_list(3)
+            broken_vids = await videos_col.find(query).sort("created_at", -1).limit(5).to_list(5)
             for vid in broken_vids:
                 fid = vid.get("thumb_file_id")
                 if not fid:
@@ -2074,7 +2301,7 @@ async def auto_thumb_healer_worker():
                 await asyncio.sleep(2)
         except Exception as e:
             print(f"[Auto-Healer Worker Error]: {e}")
-        await asyncio.sleep(600)
+        await asyncio.sleep(300)
 
 async def keep_alive_worker():
     await asyncio.sleep(30)
@@ -2087,13 +2314,169 @@ async def keep_alive_worker():
                 pass
         await asyncio.sleep(240)
 
+# ---------------- AUTH & PLUGIN SYSTEM CORE ----------------
+def verify_telegram_init_data(init_data: str) -> dict:
+    if not init_data:
+        raise HTTPException(status_code=401, detail="Invalid Telegram Auth")
+    parsed = dict(urllib.parse.parse_qsl(init_data))
+    received_hash = parsed.pop("hash", "")
+    if not received_hash or "user" not in parsed:
+        raise HTTPException(status_code=401, detail="Invalid Telegram Auth")
+    data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
+    secret_key = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+    calc_hash = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(calc_hash, received_hash):
+        raise HTTPException(status_code=401, detail="Invalid Telegram Auth")
+    try:
+        return json.loads(parsed["user"])
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid Telegram Auth")
+
+def verify_admin(x_admin_pass: str = Header(None)):
+    if x_admin_pass != ADMIN_PASSWORD:
+        raise HTTPException(status_code=403, detail="Unauthorized Admin")
+
+def get_merged_plugin_config(plugin_id: str, meta: dict, cfg: dict) -> tuple:
+    all_p_cfg = cfg.get("plugins_config") or {}
+    saved = all_p_cfg.get(plugin_id) or {}
+    enabled = saved.get("enabled")
+    if enabled is None:
+        enabled = bool(meta.get("default_enabled", True))
+    merged = {}
+    for field in (meta.get("config_schema") or []):
+        k = field.get("key")
+        if k:
+            merged[k] = saved[k] if k in saved else field.get("default")
+    for k, v in saved.items():
+        if k != "enabled":
+            merged[k] = v
+    return bool(enabled), merged
+
+class PluginContext:
+    def __init__(self, app_ref: FastAPI, api_router_ref: APIRouter, bot_router_ref: Router):
+        self.app = app_ref
+        self.api_router = api_router_ref
+        self.bot_router = bot_router_ref
+        self.bot = bot
+        self.dp = dp
+        self.users_col = users_col
+        self.videos_col = videos_col
+        self.unlocks_col = unlocks_col
+        self.settings_col = settings_col
+        self.chat_col = chat_col
+        self.activity_col = activity_col
+        self.plugins_data_col = plugins_data_col
+        self.ADMIN_IDS = ADMIN_IDS
+        self.verify_telegram_init_data = verify_telegram_init_data
+        self.verify_admin = verify_admin
+        self.log_live_activity = log_live_activity
+        self.clear_feed_cache = clear_feed_cache
+        self.clear_chat_cache = clear_chat_cache
+
+    @property
+    def bot_username(self) -> str:
+        return BOT_USERNAME
+
+    @property
+    def mini_app_url(self) -> str:
+        return MINI_APP_URL
+
+    async def get_settings(self) -> dict:
+        return await get_cached_settings()
+
+    async def get_plugin_config(self, plugin_id: str) -> tuple:
+        cfg = await get_cached_settings()
+        entry = LOADED_PLUGINS.get(plugin_id)
+        meta = entry["meta"] if entry else {}
+        return get_merged_plugin_config(plugin_id, meta, cfg)
+
+    async def get_data(self, plugin_id: str, key: str, default=None):
+        doc = await plugins_data_col.find_one({"plugin_id": plugin_id, "key": key})
+        return doc.get("value", default) if doc else default
+
+    async def set_data(self, plugin_id: str, key: str, value):
+        await plugins_data_col.update_one(
+            {"plugin_id": plugin_id, "key": key},
+            {"$set": {"value": value, "updated_at": datetime.now(timezone.utc)}},
+            upsert=True
+        )
+
+plugin_api_router = APIRouter(prefix="/api/p")
+PLUGIN_CTX = None
+
+def load_all_plugins(app_ref: FastAPI):
+    global PLUGIN_CTX
+    PLUGIN_CTX = PluginContext(app_ref, plugin_api_router, plugin_bot_router)
+    plugins_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
+    if not os.path.isdir(plugins_dir):
+        return
+    for fname in sorted(os.listdir(plugins_dir)):
+        if not fname.endswith(".py") or fname.startswith("_"):
+            continue
+        fpath = os.path.join(plugins_dir, fname)
+        mod_name = f"vv_plugin_{fname[:-3]}"
+        try:
+            spec = importlib.util.spec_from_file_location(mod_name, fpath)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            meta = getattr(mod, "PLUGIN_META", None)
+            if not isinstance(meta, dict) or not meta.get("id"):
+                print(f"[Plugin Skipped] {fname}: missing PLUGIN_META['id']")
+                continue
+            pid = str(meta["id"]).strip()
+            setup_fn = getattr(mod, "setup", None)
+            if callable(setup_fn):
+                setup_fn(PLUGIN_CTX)
+            LOADED_PLUGINS[pid] = {"meta": meta, "module": mod, "file": fname}
+            print(f"[Plugin Loaded] {meta.get('name', pid)} (v{meta.get('version', '1.0')})")
+        except Exception as ex:
+            print(f"[Plugin Error] Failed to load {fname}: {ex}")
+
+async def collect_client_widgets(user_doc: dict, cfg: dict) -> list:
+    widgets = []
+    for pid, entry in LOADED_PLUGINS.items():
+        meta = entry["meta"]
+        mod = entry["module"]
+        enabled, p_cfg = get_merged_plugin_config(pid, meta, cfg)
+        if not enabled:
+            continue
+        widget_fn = getattr(mod, "get_client_widget", None)
+        if callable(widget_fn):
+            try:
+                res = await widget_fn(user_doc, cfg, p_cfg)
+                if isinstance(res, dict) and (res.get("html") or res.get("script")):
+                    widgets.append({
+                        "id": pid,
+                        "slot": res.get("slot") or meta.get("ui_slot") or "home_top",
+                        "html": res.get("html", ""),
+                        "script": res.get("script", "")
+                    })
+            except Exception as ex:
+                print(f"[Plugin Widget Error] {pid}: {ex}")
+    return widgets
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global BOT_USERNAME
     await init_db()
+    if not BOT_USERNAME:
+        try:
+            me = await bot.get_me()
+            BOT_USERNAME = me.username or ""
+        except Exception:
+            pass
     try:
         await fsm_col.create_index("updated_at", expireAfterSeconds=604800)
     except Exception:
         pass
+
+    for pid, entry in LOADED_PLUGINS.items():
+        on_start = getattr(entry["module"], "on_startup", None)
+        if callable(on_start):
+            try:
+                await on_start(PLUGIN_CTX)
+            except Exception as ex:
+                print(f"[Plugin Startup Error] {pid}: {ex}")
 
     tasks = []
     async def bot_supervisor():
@@ -2125,24 +2508,22 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
-def verify_telegram_init_data(init_data: str) -> dict:
-    parsed = dict(urllib.parse.parse_qsl(init_data))
-    received_hash = parsed.pop("hash", "")
-    data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
-    secret_key = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
-    calc_hash = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(calc_hash, received_hash):
-        raise HTTPException(status_code=401, detail="Invalid Telegram Auth")
-    return json.loads(parsed["user"])
+# Load plugins BEFORE mounting routers and BEFORE fallback_router (cleanup_spam)
+load_all_plugins(app)
+app.include_router(plugin_api_router)
+dp.include_router(plugin_bot_router)
+dp.include_router(fallback_router)
 
-def verify_admin(x_admin_pass: str = Header(None)):
-    if x_admin_pass != ADMIN_PASSWORD:
-        raise HTTPException(status_code=403, detail="Unauthorized Admin")
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    print(f"[Unhandled Error] {request.url.path}: {exc}")
+    return JSONResponse(status_code=500, content={"detail": "সার্ভার সাময়িকভাবে ব্যস্ত আছে, কিছুক্ষণ পর আবার চেষ্টা করুন।"})
 
 @app.get("/", response_class=HTMLResponse)
 async def serve_mini_app():
     if "index" not in HTML_CACHE:
-        with open("index.html", "r", encoding="utf-8") as f:
+        path = "index.html" if os.path.exists("index.html") else "index (1).html"
+        with open(path, "r", encoding="utf-8") as f:
             HTML_CACHE["index"] = f.read()
     return HTML_CACHE["index"]
 
@@ -2220,6 +2601,7 @@ async def api_auth(request: Request, bg: BackgroundTasks):
         mystery_ready = elapsed_mys >= mys_cooldown
         mystery_next_sec = 0 if mystery_ready else max(1, int(mys_cooldown - elapsed_mys))
     free_hour = get_free_hour_status(cfg)
+    plugin_widgets = await collect_client_widgets(user, cfg)
 
     return {
         "user": {
@@ -2266,7 +2648,8 @@ async def api_auth(request: Request, bg: BackgroundTasks):
             "ai_chat_enabled": bool(cfg.get("ai_chat_enabled", True) and len(cfg.get("groq_api_keys", [])) > 0),
             "ai_bot_name": cfg.get("ai_bot_name", "তানহা"),
             "ai_bot_avatar": cfg.get("ai_bot_avatar", "")
-        }
+        },
+        "plugins": plugin_widgets
     }
 
 @app.get("/api/search-suggest")
@@ -2487,11 +2870,11 @@ async def api_reload_thumb(vid_id: str, x_init_data: str = Header("")):
         raise HTTPException(404, "Video not found")
     fid = vid.get("thumb_file_id")
     if not fid:
-        raise HTTPException(400, "এই থাম্বনেইলের ব্যাকআপ নেই!")
+        raise HTTPException(400, "এই থাম্বনেইলের টেলিগ্রাম ব্যাকআপ নেই!")
     try:
         new_url = await process_and_upload_thumb(fid)
-    except Exception:
-        raise HTTPException(502, "ইমেজ সার্ভার ব্যর্থ হয়েছে! একটু পর আবার চেষ্টা করুন।")
+    except Exception as ex:
+        raise HTTPException(502, f"ইমেজ সার্ভার ব্যস্ত আছে ({str(ex)[:60]})! একটু পর আবার চেষ্টা করুন।")
     await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$set": {"thumbnail": new_url}})
     clear_feed_cache()
     return {"ok": True, "thumbnail": new_url}
@@ -2859,6 +3242,47 @@ async def api_chat_clear(request: Request):
     return {"ok": True}
 
 # ---------------- ADMIN PANEL APIS ----------------
+@app.get("/api/admin/plugins")
+async def admin_list_plugins(x_admin_pass: str = Header(None)):
+    verify_admin(x_admin_pass)
+    cfg = await get_settings()
+    out = []
+    for pid, entry in LOADED_PLUGINS.items():
+        meta = entry["meta"]
+        enabled, p_cfg = get_merged_plugin_config(pid, meta, cfg)
+        out.append({
+            "id": pid,
+            "name": meta.get("name", pid),
+            "version": meta.get("version", "1.0"),
+            "description": meta.get("description", ""),
+            "ui_slot": meta.get("ui_slot", ""),
+            "file": entry.get("file", ""),
+            "enabled": enabled,
+            "config_schema": meta.get("config_schema", []),
+            "config": p_cfg
+        })
+    return out
+
+@app.post("/api/admin/plugins/{plugin_id}/config")
+async def admin_save_plugin_config(plugin_id: str, request: Request, x_admin_pass: str = Header(None)):
+    verify_admin(x_admin_pass)
+    if plugin_id not in LOADED_PLUGINS:
+        raise HTTPException(404, "Plugin not found")
+    body = await request.json()
+    enabled = bool(body.get("enabled", True))
+    cfg_vals = body.get("config") or {}
+    save_obj = {"enabled": enabled}
+    for k, v in cfg_vals.items():
+        if k != "enabled":
+            save_obj[k] = v
+    await settings_col.update_one(
+        {"_id": "global"},
+        {"$set": {f"plugins_config.{plugin_id}": save_obj}},
+        upsert=True
+    )
+    SETTINGS_CACHE["data"] = None
+    return {"ok": True}
+
 @app.get("/api/admin/stats")
 async def admin_stats(x_admin_pass: str = Header(None)):
     verify_admin(x_admin_pass)
@@ -3006,13 +3430,13 @@ async def admin_upload_ai_avatar(request: Request, x_admin_pass: str = Header(No
         im = Image.open(io.BytesIO(b)).convert("RGB")
         im.thumbnail((400, 400), Image.Resampling.LANCZOS)
         o = io.BytesIO()
-        im.save(o, format="WEBP", quality=90)
+        im.save(o, format="JPEG", quality=88, optimize=True)
         return o.getvalue()
-    webp_av = await asyncio.to_thread(_resize_av, raw_bytes)
+    av_bytes = await asyncio.to_thread(_resize_av, raw_bytes)
     try:
-        url = await upload_to_any_cdn(webp_av)
-    except Exception:
-        raise HTTPException(502, "ইমেজ সার্ভার ব্যর্থ হয়েছে! একটু পর চেষ্টা করুন।")
+        url = await upload_to_any_cdn(av_bytes)
+    except Exception as ex:
+        raise HTTPException(502, f"ইমেজ সার্ভার ব্যর্থ হয়েছে ({str(ex)[:60]})! একটু পর চেষ্টা করুন।")
     await settings_col.update_one({"_id": "global"}, {"$set": {"ai_bot_avatar": url}}, upsert=True)
     SETTINGS_CACHE["data"] = None
     return {"ok": True, "url": url}
@@ -3097,7 +3521,6 @@ async def admin_list_videos(x_admin_pass: str = Header(None)):
         })
     return res
 
-# ADM-02: Single Parts Details
 @app.get("/api/admin/video/{vid_id}/details")
 async def admin_video_details(vid_id: str, x_admin_pass: str = Header(None)):
     verify_admin(x_admin_pass)
@@ -3112,7 +3535,6 @@ async def admin_video_details(vid_id: str, x_admin_pass: str = Header(None)):
         "parts": vid.get("parts", [])
     }
 
-# ADM-02: Delete Single Part
 @app.delete("/api/admin/video/{vid_id}/part/{part_num}")
 async def admin_delete_single_part(vid_id: str, part_num: int, x_admin_pass: str = Header(None)):
     verify_admin(x_admin_pass)
@@ -3141,11 +3563,11 @@ async def admin_reload_thumb(vid_id: str, x_admin_pass: str = Header(None)):
         raise HTTPException(404, "Video not found")
     fid = vid.get("thumb_file_id")
     if not fid:
-        raise HTTPException(400, "এই থাম্বনেইলের ব্যাকআপ নেই!")
+        raise HTTPException(400, "এই থাম্বনেইলের টেলিগ্রাম ব্যাকআপ নেই!")
     try:
         new_url = await process_and_upload_thumb(fid)
-    except Exception:
-        raise HTTPException(502, "ইমেজ সার্ভার ব্যর্থ হয়েছে! একটু পর আবার চেষ্টা করুন।")
+    except Exception as ex:
+        raise HTTPException(502, f"ইমেজ সার্ভার ব্যস্ত আছে ({str(ex)[:60]})! একটু পর আবার চেষ্টা করুন।")
     await videos_col.update_one({"_id": ObjectId(vid_id)}, {"$set": {"thumbnail": new_url}})
     clear_feed_cache()
     return {"ok": True, "thumbnail": new_url}
@@ -3166,8 +3588,8 @@ async def admin_update_thumb(vid_id: str, request: Request, x_admin_pass: str = 
     webp_bytes = await asyncio.to_thread(process_image_bytes_to_webp, raw_bytes)
     try:
         new_url = await upload_to_any_cdn(webp_bytes)
-    except Exception:
-        raise HTTPException(502, "ইমেজ সার্ভার আপলোড ব্যর্থ!")
+    except Exception as ex:
+        raise HTTPException(502, f"ইমেজ সার্ভার আপলোড ব্যর্থ ({str(ex)[:60]})!")
 
     thumb_fid = vid.get("thumb_file_id", "")
     thumb_msg_id = vid.get("thumb_msg_id")
