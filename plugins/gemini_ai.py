@@ -1,4 +1,4 @@
-import re, html
+import re, html, time
 import httpx
 from aiogram import types
 from aiogram.filters import Command
@@ -6,24 +6,19 @@ from aiogram.filters import Command
 PLUGIN_META = {
     "id": "gemini_ai",
     "name": "✨ Google Gemini AI (AI Studio)",
-    "version": "1.4",
-    "description": "AIza ও নতুন AQ দুই ধরনের Gemini Key দিয়েই চ্যাট, সার্চ ও ম্যাচিং চালায় (অটো Groq ব্যাকআপসহ)।",
+    "version": "1.5",
+    "description": "লাইভ অটো-মডেল ডিসকভারিসহ AQ ও AIza দুই ধরনের Gemini Key চালায় (অটো Groq ব্যাকআপসহ)।",
     "default_enabled": True,
     "ui_slot": "",
     "config_schema": [
         {"key": "gemini_keys", "label": "Gemini API Keys (AQ... বা AIza..., প্রতি লাইনে একটি)", "type": "textarea", "default": ""},
-        {"key": "preferred_model", "label": "মডেল নাম (যেমন: gemini-flash-latest)", "type": "text", "default": "gemini-flash-latest"},
+        {"key": "preferred_model", "label": "মডেল নাম (ফাঁকা রাখলে অটো সেরা Flash মডেল নেবে)", "type": "text", "default": "gemini-flash-latest"},
         {"key": "fallback_to_groq", "label": "Gemini ব্যর্থ হলে অটো Groq ব্যাকআপ চলবে?", "type": "boolean", "default": True}
     ]
 }
 
-GEMINI_FALLBACK_MODELS = [
-    "gemini-flash-latest",
-    "gemini-2.5-flash",
-    "gemini-2.0-flash"
-]
-
 _KEY_IDX = {"i": 0}
+_MODELS_CACHE = {"models": [], "expires": 0.0}
 
 def _parse_keys(raw: str) -> list:
     return [line.strip().strip('"').strip("'") for line in str(raw or "").splitlines() if line.strip()]
@@ -32,7 +27,7 @@ def _clean_err_text(raw_text: str) -> str:
     txt = re.sub(r"<style[\s\S]*?</style>", " ", raw_text or "", flags=re.I)
     txt = re.sub(r"<[^>]+>", " ", txt)
     txt = re.sub(r"\s+", " ", txt).strip()
-    return txt[:220]
+    return txt[:180]
 
 def _build_gemini_contents(history_msgs: list) -> list:
     contents = []
@@ -52,21 +47,66 @@ def _build_gemini_contents(history_msgs: list) -> list:
         contents.insert(0, {"role": "user", "parts": [{"text": "হাই"}]})
     return contents
 
-async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, history_msgs: list, max_tokens: int, temperature: float):
-    models = []
-    pref = (preferred_model or "").strip()
-    if pref:
-        models.append(pref)
-    for m in GEMINI_FALLBACK_MODELS:
-        if m not in models:
-            models.append(m)
+async def _get_live_gemini_models(client: httpx.AsyncClient, key: str, preferred: str) -> list:
+    now = time.time()
+    cached = _MODELS_CACHE["models"] if now < _MODELS_CACHE["expires"] else []
+    if not cached:
+        try:
+            r = await client.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                headers={"X-goog-api-key": key}
+            )
+            if r.status_code == 200:
+                items = (r.json() or {}).get("models") or []
+                flash_models = []
+                for m in items:
+                    name = (m.get("name") or "").replace("models/", "")
+                    methods = m.get("supportedGenerationMethods") or []
+                    if not name or "generateContent" not in methods:
+                        continue
+                    low = name.lower()
+                    if any(skip in low for skip in ("tts", "image", "audio", "robotics", "computer-use", "embedding", "aqa", "lite")):
+                        continue
+                    if "flash" in low:
+                        flash_models.append(name)
 
+                def _rank(n: str):
+                    nl = n.lower()
+                    if nl == "gemini-flash-latest":
+                        return (0, nl)
+                    if "3" in nl and "flash" in nl:
+                        return (1, nl)
+                    if "2.5" in nl and "flash" in nl:
+                        return (2, nl)
+                    return (3, nl)
+
+                flash_models.sort(key=_rank)
+                if flash_models:
+                    cached = flash_models[:5]
+                    _MODELS_CACHE["models"] = cached
+                    _MODELS_CACHE["expires"] = now + 600
+        except Exception:
+            pass
+
+    if not cached:
+        cached = ["gemini-flash-latest", "gemini-2.5-flash"]
+
+    out = []
+    pref = (preferred or "").strip()
+    if pref:
+        out.append(pref)
+    for m in cached:
+        if m not in out:
+            out.append(m)
+    return out[:5]
+
+async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, history_msgs: list, max_tokens: int, temperature: float):
     contents = _build_gemini_contents(history_msgs)
     n_keys = len(keys)
     start_idx = _KEY_IDX["i"] % n_keys
-    last_err = ""
+    errors = []
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with httpx.AsyncClient(timeout=18.0) as client:
         for offset in range(n_keys):
             idx = (start_idx + offset) % n_keys
             key = keys[idx]
@@ -74,15 +114,13 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
                 "Content-Type": "application/json",
                 "X-goog-api-key": key
             }
+            models = await _get_live_gemini_models(client, key, preferred_model)
 
             for mdl in models:
                 gen_cfg = {
                     "temperature": float(temperature),
-                    "maxOutputTokens": max(int(max_tokens), 120)
+                    "maxOutputTokens": max(int(max_tokens), 450)
                 }
-                if "2.5" in mdl:
-                    gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-
                 payload = {
                     "system_instruction": {"parts": [{"text": sys_prompt}]},
                     "contents": contents,
@@ -92,29 +130,27 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
                 try:
                     resp = await client.post(url, headers=req_headers, json=payload)
-                    if resp.status_code == 400 and "thinkingConfig" in resp.text:
-                        gen_cfg.pop("thinkingConfig", None)
-                        resp = await client.post(url, headers=req_headers, json=payload)
-
                     if resp.status_code == 200:
                         data = resp.json()
                         cands = data.get("candidates") or []
                         if cands:
                             parts = ((cands[0].get("content") or {}).get("parts")) or []
-                            txt = "".join(p.get("text", "") for p in parts).strip()
+                            txt = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+                            if not txt:
+                                txt = "".join(p.get("text", "") for p in parts).strip()
                             txt = re.sub(r"<think>[\s\S]*?</think>", "", txt).strip()
                             if txt:
                                 _KEY_IDX["i"] = (idx + 1) % n_keys
                                 return txt, "", mdl
-                        last_err = f"Key #{idx+1} ({mdl}) -> Empty response"
+                        errors.append(f"{mdl}: Empty")
                     else:
                         clean_msg = _clean_err_text(resp.text)
-                        last_err = f"Key #{idx+1} ({mdl}) -> HTTP {resp.status_code}: {clean_msg}"
+                        errors.append(f"{mdl}({resp.status_code}): {clean_msg[:80]}")
                         if resp.status_code in (401, 403, 429):
                             break
                 except Exception as ex:
-                    last_err = f"Key #{idx+1} ({mdl}) -> {ex}"
-    return "", last_err, ""
+                    errors.append(f"{mdl}: {ex}")
+    return "", " | ".join(errors[-2:]), ""
 
 def setup(ctx):
     main_ns = ctx.verify_telegram_init_data.__globals__
@@ -163,6 +199,7 @@ def setup(ctx):
     async def cmd_test_gemini(message: types.Message):
         if message.from_user.id not in ctx.ADMIN_IDS:
             return
+        _MODELS_CACHE["expires"] = 0.0
         enabled, p_cfg = await ctx.get_plugin_config("gemini_ai")
         if not enabled:
             await message.reply("⚠️ Gemini AI প্লাগইনটি Admin থেকে বন্ধ করা আছে!")
@@ -179,7 +216,7 @@ def setup(ctx):
             pref_mdl,
             f"You are '{bot_name}', a warm playful Bangladeshi girl. Start with @রাকিব and reply casually in spoken Bangladeshi Bengali in 1 short sentence.",
             [{"role": "user", "content": "[রাকিব]: হাই, কেমন আছো?"}],
-            max_tokens=150,
+            max_tokens=200,
             temperature=0.85
         )
         if txt:
@@ -190,4 +227,4 @@ def setup(ctx):
                 parse_mode="HTML"
             )
         else:
-            await message.reply(f"❌ <b>Gemini Error:</b>\n<code>{html.escape(err[:350])}</code>", parse_mode="HTML")
+            await message.reply(f"❌ <b>Gemini Error:</b>\n<code>{html.escape(err[:380])}</code>", parse_mode="HTML")
