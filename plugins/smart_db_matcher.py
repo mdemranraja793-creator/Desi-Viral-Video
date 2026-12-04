@@ -1,8 +1,9 @@
 import re, html, asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from bson import ObjectId
 from pymongo import UpdateOne
 
+from fastapi import Request, HTTPException
 from aiogram import F, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -13,12 +14,13 @@ from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
 PLUGIN_META = {
     "id": "smart_db_matcher",
     "name": "🗄️ Smart DB Auto-Matcher",
-    "version": "1.0",
-    "description": "শুধু শেষ ১টি Video ফরওয়ার্ডেই পুরো চ্যানেল ইনডেক্স + রিকোয়েস্ট ম্যাচ হলে সব Admin-কে প্রিভিউসহ ১-ক্লিক আপলোড অ্যালার্ট।",
+    "version": "1.2",
+    "description": "সব রিকোয়েস্ট Admin ইনবক্সে পাঠানো, শেষ ১টি ফরওয়ার্ডে চ্যানেল ইনডেক্স, মিনি অ্যাপে লাইভ রিকোয়েস্ট লিস্ট + অটো-ডিলিট।",
     "default_enabled": True,
-    "ui_slot": "",
+    "ui_slot": "profile_tools",
     "config_schema": [
         {"key": "db_channels", "label": "ডাটাবেস চ্যানেল ID (-100..., প্রতি লাইনে একটি)", "type": "textarea", "default": ""},
+        {"key": "auto_expire_minutes", "label": "রিকোয়েস্ট অটো-ডিলিট (মিনিট, 0 = বন্ধ)", "type": "number", "default": 0},
         {"key": "ai_match", "label": "Groq AI দিয়ে বাংলা/ভুল বানান ম্যাচ করবে?", "type": "boolean", "default": True},
         {"key": "notify_requester", "label": "আপলোড হলে রিকোয়েস্ট করা ইউজারকে জানাবে?", "type": "boolean", "default": True}
     ]
@@ -107,6 +109,21 @@ def _build_video_doc(channel_id: int, message_id: int, msg: types.Message, detec
         "indexed_at": datetime.now(timezone.utc)
     }
 
+def _format_age_bn(dt: datetime) -> str:
+    if not dt:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    mins = max(0, int((datetime.now(timezone.utc) - dt).total_seconds() // 60))
+    if mins < 1:
+        return "এইমাত্র"
+    if mins < 60:
+        return f"{mins} মি. আগে"
+    hrs = mins // 60
+    if hrs < 24:
+        return f"{hrs} ঘ. আগে"
+    return f"{hrs // 24} দিন আগে"
+
 def setup(ctx):
     main_ns = ctx.verify_telegram_init_data.__globals__
     db = ctx.users_col.database
@@ -114,8 +131,46 @@ def setup(ctx):
     requests_col = db["video_requests"]
     detect_quality_fn = main_ns["detect_video_quality"]
 
+    # ---------------- MINI APP API FOR LIVE REQUEST LIST ----------------
+    @ctx.api_router.get("/smart_db_matcher/requests")
+    async def api_list_user_requests(request: Request):
+        init_data = request.headers.get("x-init-data", "")
+        tg_user = ctx.verify_telegram_init_data(init_data)
+        is_adm = tg_user["id"] in ctx.ADMIN_IDS
+
+        _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
+        exp_mins = int(p_cfg.get("auto_expire_minutes") or 0)
+        if exp_mins > 0:
+            cutoff = datetime.now(timezone.utc) - timedelta(minutes=exp_mins)
+            await requests_col.delete_many({"dbm_checked": True, "created_at": {"$lte": cutoff}})
+
+        docs = await requests_col.find().sort("created_at", -1).limit(30).to_list(30)
+        items = []
+        for d in docs:
+            items.append({
+                "id": str(d["_id"]),
+                "title": d.get("title", ""),
+                "name": d.get("name", "User"),
+                "age": _format_age_bn(d.get("created_at")),
+                "matched": int(d.get("dbm_match_count", 0))
+            })
+        return {"items": items, "is_admin": is_adm, "auto_expire_minutes": exp_mins}
+
+    @ctx.api_router.post("/smart_db_matcher/requests/clear")
+    async def api_clear_user_requests(request: Request):
+        body = await request.json()
+        tg_user = ctx.verify_telegram_init_data(body.get("initData", ""))
+        if tg_user["id"] not in ctx.ADMIN_IDS:
+            raise HTTPException(403, "শুধু অ্যাডমিন ডিলিট করতে পারবেন!")
+        req_id = str(body.get("req_id") or "")
+        if req_id == "all":
+            await requests_col.delete_many({})
+        elif ObjectId.is_valid(req_id):
+            await requests_col.delete_one({"_id": ObjectId(req_id)})
+        return {"ok": True}
+
     async def _ensure_channel_saved(ch_id: int):
-        enabled, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
+        _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
         existing = _get_configured_channel_ids(p_cfg)
         if ch_id not in existing:
             existing.append(ch_id)
@@ -252,7 +307,6 @@ def setup(ctx):
             )
             return
 
-        # Test bot access to the channel
         try:
             chat_info = await ctx.bot.get_chat(ch_id)
             ch_title = chat_info.title or ch_title
@@ -265,20 +319,12 @@ def setup(ctx):
 
         await _ensure_channel_saved(ch_id)
 
-        # Index the forwarded video itself right away if it's a video
         if message.video:
             doc = _build_video_doc(ch_id, last_mid, message, detect_quality_fn)
             if doc:
                 await _flush_index_batch([doc])
 
         last_1000_start = max(1, last_mid - 999)
-        session_key = f"pending_scan_{message.from_user.id}"
-        await ctx.set_data("smart_db_matcher", session_key, {
-            "channel_id": ch_id,
-            "channel_title": ch_title,
-            "last_mid": last_mid
-        })
-
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=f"🚀 পুরো চ্যানেল স্ক্যান (1 → {last_mid})", callback_data=f"dbm_scan:all:{ch_id}:{last_mid}")],
             [InlineKeyboardButton(text=f"⚡ শেষ ১০০০ পোস্ট স্ক্যান ({last_1000_start} → {last_mid})", callback_data=f"dbm_scan:1k:{ch_id}:{last_mid}")],
@@ -289,11 +335,10 @@ def setup(ctx):
             f"📢 নাম: <b>{html.escape(ch_title)}</b>\n"
             f"🆔 আইডি: <code>{ch_id}</code>\n"
             f"🔢 শেষ মেসেজ নম্বর: <b>#{last_mid}</b>\n\n"
-            f"এখন থেকে নতুন সব Video অটোমেটিক সেভ হবে। পুরোনো Video-গুলো কীভাবে স্ক্যান করবেন? *(সার্ভার হ্যাং না করে ধীরগতিতে ব্যাকগ্রাউন্ডে চলবে)* 👇",
+            f"এখন থেকে নতুন সব Video অটোমেটিক সেভ হবে। পুরোনো Video-গুলো কীভাবে স্ক্যান করবেন? 👇",
             parse_mode="HTML", reply_markup=kb
         )
 
-    # Outer middleware so /adddb forwarded video bypasses main.py's normal upload prompt
     async def dbm_outer_middleware(handler, event: types.Message, data: dict):
         if event.from_user and event.from_user.id in WAITING_ADDDB_ADMINS:
             if event.text and event.text.startswith("/"):
@@ -305,7 +350,6 @@ def setup(ctx):
 
     ctx.dp.message.outer_middleware(dbm_outer_middleware)
 
-    # Live Auto-Indexer: ONLY accepts Video files (NO documents!)
     @ctx.bot_router.channel_post()
     async def on_db_channel_post(message: types.Message):
         if not message.video:
@@ -320,7 +364,6 @@ def setup(ctx):
         if doc:
             await _flush_index_batch([doc])
 
-    # Admin Commands
     @ctx.bot_router.message(Command("adddb"))
     async def cmd_adddb(message: types.Message):
         if message.from_user.id not in ctx.ADMIN_IDS:
@@ -482,6 +525,61 @@ def setup(ctx):
         )
         return txt, InlineKeyboardMarkup(inline_keyboard=btns)
 
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_recheck:"))
+    async def cb_dbm_recheck(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        req_id = call.data.split(":", 1)[1]
+        req = await requests_col.find_one({"_id": ObjectId(req_id)}) if ObjectId.is_valid(req_id) else None
+        if not req:
+            await call.answer("❌ রিকোয়েস্টটি ইতিমধ্যেই ডিলিট/সম্পন্ন হয়েছে!", show_alert=True)
+            return
+        _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
+        cfg = await ctx.get_settings()
+        matches = await _search_index_for_title(req.get("title", ""), p_cfg, cfg)
+        if not matches:
+            await call.answer("⚠️ এখনো ডাটাবেস চ্যানেলে কোনো ম্যাচ পাওয়া যায়নি!", show_alert=True)
+            return
+        files_data = [
+            {
+                "channel_id": m["channel_id"],
+                "message_id": m["message_id"],
+                "file_id": m["file_id"],
+                "file_name": m.get("file_name", ""),
+                "caption": m.get("caption", ""),
+                "display_name": m.get("display_name", "Video"),
+                "file_size": m.get("file_size", 0),
+                "duration": m.get("duration", 0),
+                "quality": m.get("quality", ""),
+                "quality_rank": m.get("quality_rank", 0)
+            }
+            for m in matches[:12]
+        ]
+        match_doc = {
+            "req_id": req_id,
+            "req_user_id": req.get("user_id"),
+            "req_user_name": req.get("name", "User"),
+            "req_title": req.get("title", ""),
+            "files": files_data,
+            "selected": list(range(len(files_data))),
+            "status": "pending"
+        }
+        await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
+        await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_match_count": len(files_data)}})
+        txt, kb = _build_verify_ui(match_doc)
+        await call.message.edit_text(txt, parse_mode="HTML", reply_markup=kb)
+        await call.answer(f"✅ {len(files_data)}টি ফাইল পাওয়া গেছে!")
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_done:"))
+    async def cb_dbm_done(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        req_id = call.data.split(":", 1)[1]
+        if ObjectId.is_valid(req_id):
+            await requests_col.delete_one({"_id": ObjectId(req_id)})
+        await call.message.edit_text("✅ রিকোয়েস্টটি লিস্ট থেকে ডান/রিমুভ করা হয়েছে।")
+        await call.answer()
+
     @ctx.bot_router.callback_query(F.data.startswith("dbm_open:"))
     async def cb_dbm_open(call: types.CallbackQuery):
         if call.from_user.id not in ctx.ADMIN_IDS:
@@ -551,7 +649,9 @@ def setup(ctx):
         if match_doc:
             match_doc["status"] = "ignored"
             await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
-        await call.message.edit_text("🗑️ রিকোয়েস্ট ম্যাচটি বাতিল করা হয়েছে।")
+        if ObjectId.is_valid(req_id):
+            await requests_col.delete_one({"_id": ObjectId(req_id)})
+        await call.message.edit_text("🗑️ রিকোয়েস্টটি বাতিল ও রিমুভ করা হয়েছে।")
         await call.answer()
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_go:"))
@@ -674,7 +774,7 @@ def setup(ctx):
         kb = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text=f"✅ \"{sug_title[:28]}\" ব্যবহার করুন", callback_data="dbm_use_req_title")
         ]])
-        txt = f"✏️ এখন মুভির <b>Title</b> লিখুন (অথবা নিচের বাটনে চাপ দিয়ে রিকোয়েস্টের নামটিই ব্যবহার করুন):"
+        txt = "✏️ এখন মুভির <b>Title</b> লিখুন (অথবা নিচের বাটনে চাপ দিয়ে রিকোয়েস্টের নামটিই ব্যবহার করুন):"
         if edit_mode:
             await target_msg.edit_text(txt, parse_mode="HTML", reply_markup=kb)
         else:
@@ -788,13 +888,11 @@ def setup(ctx):
         doc["_id"] = res.inserted_id
         ctx.clear_feed_cache()
 
-        # Send channel notification
         try:
             await main_ns["send_channel_notification"](doc)
         except Exception:
             pass
 
-        # Mark match done & remove from requests list
         if req_id:
             match_doc = await ctx.get_data("smart_db_matcher", f"match_{req_id}")
             if match_doc:
@@ -803,7 +901,6 @@ def setup(ctx):
             if ObjectId.is_valid(req_id):
                 await requests_col.delete_one({"_id": ObjectId(req_id)})
 
-        # Notify the user who requested it
         _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
         if p_cfg.get("notify_requester", True) and req_uid and ctx.mini_app_url:
             try:
@@ -848,21 +945,28 @@ def setup(ctx):
             return
         await _publish_final_movie(message, state, title, edit_mode=False)
 
-    # ---------------- BACKGROUND WATCHER & INDEXES ----------------
+    # ---------------- BACKGROUND REQUEST WATCHER (EVERY 5s) ----------------
     async def _request_watcher_loop():
-        await asyncio.sleep(10)
+        await asyncio.sleep(5)
         while True:
             try:
                 enabled, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
                 if enabled:
+                    # Auto-expire old checked requests if configured
+                    exp_mins = int(p_cfg.get("auto_expire_minutes") or 0)
+                    if exp_mins > 0:
+                        cutoff = datetime.now(timezone.utc) - timedelta(minutes=exp_mins)
+                        await requests_col.delete_many({"dbm_checked": True, "created_at": {"$lte": cutoff}})
+
                     new_reqs = await requests_col.find({"dbm_checked": {"$ne": True}}).sort("created_at", -1).limit(5).to_list(5)
                     cfg = await ctx.get_settings() if new_reqs else None
                     for req in new_reqs:
-                        await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_checked": True}})
                         r_title = (req.get("title") or "").strip()
                         r_uid = req.get("user_id")
                         r_name = req.get("name", "User")
                         req_id = str(req["_id"])
+                        await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_checked": True}})
+
                         if len(r_title) < 2:
                             continue
 
@@ -876,13 +980,28 @@ def setup(ctx):
                         if already_live:
                             if p_cfg.get("notify_requester", True) and r_uid and ctx.mini_app_url:
                                 try:
-                                    kb = InlineKeyboardMarkup(inline_keyboard=[[
+                                    kb_u = InlineKeyboardMarkup(inline_keyboard=[[
                                         InlineKeyboardButton(text="🎬 এখনই দেখুন", web_app=WebAppInfo(url=f"{ctx.mini_app_url}?vid={str(already_live['_id'])}"))
                                     ]])
                                     await ctx.bot.send_message(
                                         int(r_uid),
                                         f"💡 <b>{html.escape(already_live['title'])}</b> ইতিমধ্যেই আমাদের অ্যাপে রয়েছে! নিচের বাটনে চাপুন 👇",
-                                        parse_mode="HTML", reply_markup=kb
+                                        parse_mode="HTML", reply_markup=kb_u
+                                    )
+                                except Exception:
+                                    pass
+                            kb_a = InlineKeyboardMarkup(inline_keyboard=[[
+                                InlineKeyboardButton(text="✅ ডান / রিমুভ", callback_data=f"dbm_done:{req_id}")
+                            ]])
+                            for aid in ctx.ADMIN_IDS:
+                                try:
+                                    await ctx.bot.send_message(
+                                        aid,
+                                        f"📩 <b>নতুন মুভি রিকোয়েস্ট:</b>\n"
+                                        f"👤 ইউজার: <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n"
+                                        f"🎬 খুঁজেছে: <b>{html.escape(r_title)}</b>\n\n"
+                                        f"💡 <i>মিনি অ্যাপে ({html.escape(already_live['title'])}) পাওয়া গেছে ও ইউজারকে লিংক পাঠানো হয়েছে।</i>",
+                                        parse_mode="HTML", reply_markup=kb_a
                                     )
                                 except Exception:
                                     pass
@@ -890,46 +1009,60 @@ def setup(ctx):
 
                         # 2) Search in channel_index
                         matches = await _search_index_for_title(r_title, p_cfg, cfg)
-                        if not matches:
-                            continue
-
-                        files_data = [
-                            {
-                                "channel_id": m["channel_id"],
-                                "message_id": m["message_id"],
-                                "file_id": m["file_id"],
-                                "file_name": m.get("file_name", ""),
-                                "caption": m.get("caption", ""),
-                                "display_name": m.get("display_name", "Video"),
-                                "file_size": m.get("file_size", 0),
-                                "duration": m.get("duration", 0),
-                                "quality": m.get("quality", ""),
-                                "quality_rank": m.get("quality_rank", 0)
+                        if matches:
+                            files_data = [
+                                {
+                                    "channel_id": m["channel_id"],
+                                    "message_id": m["message_id"],
+                                    "file_id": m["file_id"],
+                                    "file_name": m.get("file_name", ""),
+                                    "caption": m.get("caption", ""),
+                                    "display_name": m.get("display_name", "Video"),
+                                    "file_size": m.get("file_size", 0),
+                                    "duration": m.get("duration", 0),
+                                    "quality": m.get("quality", ""),
+                                    "quality_rank": m.get("quality_rank", 0)
+                                }
+                                for m in matches[:12]
+                            ]
+                            match_doc = {
+                                "req_id": req_id,
+                                "req_user_id": r_uid,
+                                "req_user_name": r_name,
+                                "req_title": r_title,
+                                "files": files_data,
+                                "selected": list(range(len(files_data))),
+                                "status": "pending"
                             }
-                            for m in matches[:12]
-                        ]
-                        match_doc = {
-                            "req_id": req_id,
-                            "req_user_id": r_uid,
-                            "req_user_name": r_name,
-                            "req_title": r_title,
-                            "files": files_data,
-                            "selected": list(range(len(files_data))),
-                            "status": "pending"
-                        }
-                        await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
+                            await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
+                            await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_match_count": len(files_data)}})
 
-                        kb = InlineKeyboardMarkup(inline_keyboard=[
-                            [InlineKeyboardButton(text=f"🔍 ফাইল যাচাই ও পোস্ট ({len(files_data)} টি)", callback_data=f"dbm_open:{req_id}")],
-                            [InlineKeyboardButton(text="❌ ইগনোর করুন", callback_data=f"dbm_ign:{req_id}")]
-                        ])
-                        alert_txt = (
-                            f"📩 <b>নতুন মুভি রিকোয়েস্ট ম্যাচ পাওয়া গেছে!</b>\n\n"
-                            f"👤 ইউজার: <b>{html.escape(r_name)}</b>\n"
-                            f"🎬 খুঁজেছে: <b>{html.escape(r_title)}</b>\n"
-                            f"📦 আপনার ডাটাবেস চ্যানেলে <b>{len(files_data)}টি Video ফাইল</b> পাওয়া গেছে!\n\n"
-                            f"ফাইলগুলো ঠিক আছে কি না যাচাই করে ১ ক্লিকে পোস্ট করতে নিচের বাটনে চাপুন 👇"
-                        )
+                            kb = InlineKeyboardMarkup(inline_keyboard=[
+                                [InlineKeyboardButton(text=f"🔍 ফাইল যাচাই ও পোস্ট ({len(files_data)} টি)", callback_data=f"dbm_open:{req_id}")],
+                                [InlineKeyboardButton(text="❌ ডিলিট / ইগনোর", callback_data=f"dbm_ign:{req_id}")]
+                            ])
+                            alert_txt = (
+                                f"📩 <b>নতুন মুভি রিকোয়েস্ট ম্যাচ পাওয়া গেছে!</b>\n\n"
+                                f"👤 ইউজার: <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n"
+                                f"🎬 খুঁজেছে: <b>{html.escape(r_title)}</b>\n"
+                                f"📦 আপনার ডাটাবেস চ্যানেলে <b>{len(files_data)}টি Video ফাইল</b> পাওয়া গেছে!\n\n"
+                                f"ফাইলগুলো ঠিক আছে কি না যাচাই করে ১ ক্লিকে পোস্ট করতে নিচের বাটনে চাপুন 👇"
+                            )
+                        else:
+                            # 3) Always notify Admins even when no match in DB channels yet!
+                            kb = InlineKeyboardMarkup(inline_keyboard=[
+                                [
+                                    InlineKeyboardButton(text="🔄 আবার খুঁজুন", callback_data=f"dbm_recheck:{req_id}"),
+                                    InlineKeyboardButton(text="✅ ডান / মুছে দিন", callback_data=f"dbm_done:{req_id}")
+                                ]
+                            ])
+                            alert_txt = (
+                                f"📩 <b>নতুন মুভি রিকোয়েস্ট এসেছে!</b>\n\n"
+                                f"👤 ইউজার: <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n"
+                                f"🎬 চেয়েছে: <b>{html.escape(r_title)}</b>\n"
+                                f"⚠️ আপনার ডাটাবেস চ্যানেলের ইনডেক্সে এখনো কোনো ম্যাচ পাওয়া যায়নি।"
+                            )
+
                         for aid in ctx.ADMIN_IDS:
                             try:
                                 await ctx.bot.send_message(aid, alert_txt, parse_mode="HTML", reply_markup=kb)
@@ -937,11 +1070,99 @@ def setup(ctx):
                                 pass
             except Exception as e:
                 print(f"[SmartDB Watcher Error] {e}")
-            await asyncio.sleep(15)
+            await asyncio.sleep(5)
 
     setup._start_scan_bg = _start_scan_bg
     setup._watcher_fn = _request_watcher_loop
     setup._index_col = index_col
+
+async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
+    widget_html = """
+    <button id="plgDbmReqListBtn" class="w-full py-3 rounded-2xl glass border border-purple-400/35 text-xs font-bold text-purple-300 active:scale-[0.98] transition">
+      📋 সব মুভি রিকোয়েস্ট লিস্ট দেখুন
+    </button>
+    """
+    widget_script = """
+    async function openDbmRequestListModal() {
+      VVPlugin.openModal('📋 রিকোয়েস্ট লিস্ট', '<p class="text-xs text-gray-400 text-center py-6">লোড হচ্ছে...</p>');
+      try {
+        const res = await VVPlugin.api('/api/p/smart_db_matcher/requests');
+        const items = res.items || [];
+        const isAdm = Boolean(res.is_admin);
+        const expNote = res.auto_expire_minutes > 0
+          ? `<div class="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-400/20 px-2.5 py-1.5 rounded-xl">⏳ রিকোয়েস্টগুলো ${res.auto_expire_minutes} মিনিট পর অটোমেটিক ক্লিয়ার হয়</div>`
+          : '';
+        const admClearAll = (isAdm && items.length)
+          ? `<button id="dbmAdmClearAllBtn" class="w-full py-2 rounded-xl bg-rose-500/20 border border-rose-400/35 text-rose-300 text-xs font-bold">🧹 সব রিকোয়েস্ট ক্লিয়ার করুন</button>`
+          : '';
+        const rows = items.length ? items.map(r => `
+          <div class="p-2.5 rounded-xl bg-black/40 border border-white/10 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-xs font-bold text-white truncate">🎬 ${VVPlugin.esc(r.title)}</div>
+              <div class="text-[10px] text-gray-400">👤 ${VVPlugin.esc(r.name)} • ${VVPlugin.esc(r.age)}${r.matched > 0 ? ` • <span class="text-emerald-400">📦 ${r.matched} টি ম্যাচ</span>` : ''}</div>
+            </div>
+            ${isAdm ? `<button data-dbm-del="${VVPlugin.esc(r.id)}" class="px-2 py-1 rounded-lg bg-rose-500/20 text-rose-300 text-[11px] font-bold shrink-0">🗑️</button>` : ''}
+          </div>
+        `).join('') : '<p class="text-xs text-gray-400 text-center py-6">বর্তমানে কোনো পেন্ডিং রিকোয়েস্ট নেই।</p>';
+
+        const body = document.getElementById('pluginModalBody');
+        if (!body) return;
+        body.innerHTML = `
+          ${expNote}
+          ${admClearAll}
+          <div class="space-y-2 max-h-64 overflow-y-auto">${rows}</div>
+          <button id="dbmNewReqFromListBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 text-white text-xs font-bold">+ নতুন মুভি রিকোয়েস্ট করুন</button>
+        `;
+
+        if (isAdm) {
+          const clrBtn = document.getElementById('dbmAdmClearAllBtn');
+          if (clrBtn) {
+            clrBtn.onclick = async () => {
+              await VVPlugin.api('/api/p/smart_db_matcher/requests/clear', 'POST', {
+                initData: window.Telegram.WebApp.initData, req_id: 'all'
+              });
+              VVPlugin.showToast('সব রিকোয়েস্ট ক্লিয়ার হয়েছে!', 'success');
+              openDbmRequestListModal();
+            };
+          }
+          body.querySelectorAll('[data-dbm-del]').forEach(b => {
+            b.onclick = async () => {
+              await VVPlugin.api('/api/p/smart_db_matcher/requests/clear', 'POST', {
+                initData: window.Telegram.WebApp.initData, req_id: b.getAttribute('data-dbm-del')
+              });
+              openDbmRequestListModal();
+            };
+          });
+        }
+        const addBtn = document.getElementById('dbmNewReqFromListBtn');
+        if (addBtn) {
+          addBtn.onclick = () => {
+            VVPlugin.closeModal();
+            if (typeof openRequestModal === 'function') openRequestModal();
+          };
+        }
+      } catch (e) {
+        VVPlugin.showToast(e.message, 'error');
+      }
+    }
+
+    const profBtn = document.getElementById('plgDbmReqListBtn');
+    if (profBtn) profBtn.onclick = openDbmRequestListModal;
+
+    const reqCard = document.querySelector('#requestModal .glass');
+    if (reqCard && !document.getElementById('dbmReqModalListBtn')) {
+      const listBtn = document.createElement('button');
+      listBtn.id = 'dbmReqModalListBtn';
+      listBtn.className = 'w-full py-2.5 rounded-2xl bg-white/10 border border-white/10 text-xs font-bold text-cyan-300 active:scale-[0.98] transition';
+      listBtn.innerText = '📋 পেন্ডিং রিকোয়েস্ট লিস্ট দেখুন';
+      listBtn.onclick = () => {
+        if (typeof goBackOneStep === 'function') goBackOneStep();
+        setTimeout(openDbmRequestListModal, 120);
+      };
+      reqCard.appendChild(listBtn);
+    }
+    """
+    return {"slot": "profile_tools", "html": widget_html, "script": widget_script}
 
 async def on_startup(ctx):
     index_col = setup._index_col
@@ -953,7 +1174,6 @@ async def on_startup(ctx):
 
     asyncio.create_task(setup._watcher_fn())
 
-    # Resume unfinished scan automatically if server restarted
     job = await ctx.get_data("smart_db_matcher", "scan_job", {})
     if isinstance(job, dict) and job.get("active") and job.get("cur_id", 1) <= job.get("end_id", 0):
         print(f"[SmartDB] Resuming channel scan {job.get('channel_id')} from #{job.get('cur_id')}")
