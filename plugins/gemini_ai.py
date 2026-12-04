@@ -6,7 +6,7 @@ from aiogram.filters import Command
 PLUGIN_META = {
     "id": "gemini_ai",
     "name": "✨ Google Gemini AI (AI Studio)",
-    "version": "1.1",
+    "version": "1.2",
     "description": "লাইভ চ্যাট, স্মার্ট সার্চ ও রিকোয়েস্ট ম্যাচিংয়ে Google AI Studio (Gemini) চালায় (লিমিট শেষে অটো Groq ব্যাকআপ)।",
     "default_enabled": True,
     "ui_slot": "",
@@ -26,7 +26,13 @@ GEMINI_FALLBACK_MODELS = [
 _KEY_IDX = {"i": 0}
 
 def _parse_keys(raw: str) -> list:
-    return [line.strip() for line in str(raw or "").splitlines() if line.strip()]
+    return [line.strip().strip('"').strip("'") for line in str(raw or "").splitlines() if line.strip()]
+
+def _clean_err_text(raw_text: str) -> str:
+    txt = re.sub(r"<style[\s\S]*?</style>", " ", raw_text or "", flags=re.I)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt[:220]
 
 def _build_gemini_contents(history_msgs: list) -> list:
     contents = []
@@ -60,12 +66,24 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
     start_idx = _KEY_IDX["i"] % n_keys
     last_err = ""
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    # Force IPv4 transport to avoid Google 403 blocks on cloud IPv6 ranges
+    transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
+    async with httpx.AsyncClient(timeout=15.0, transport=transport) as client:
         for offset in range(n_keys):
             idx = (start_idx + offset) % n_keys
             key = keys[idx]
+            if not key.startswith("AIza"):
+                last_err = f"Key #{idx+1} সঠিক Gemini Key নয় (AIza... দিয়ে শুরু হতে হবে)!"
+                continue
+
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "x-goog-api-key": key,
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            }
             for mdl in models:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}"
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
                 gen_cfg = {
                     "temperature": float(temperature),
                     "maxOutputTokens": max(int(max_tokens), 120)
@@ -79,10 +97,10 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
                     "generationConfig": gen_cfg
                 }
                 try:
-                    resp = await client.post(url, json=payload)
+                    resp = await client.post(url, headers=headers, json=payload)
                     if resp.status_code == 400 and "thinkingConfig" in resp.text:
                         gen_cfg.pop("thinkingConfig", None)
-                        resp = await client.post(url, json=payload)
+                        resp = await client.post(url, headers=headers, json=payload)
 
                     if resp.status_code == 200:
                         data = resp.json()
@@ -96,11 +114,10 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
                                 return txt, "", mdl
                         last_err = f"Key #{idx+1} ({mdl}) -> Empty response"
                     else:
-                        msg_snip = resp.text.strip()[:120]
-                        last_err = f"Key #{idx+1} ({mdl}) -> HTTP {resp.status_code}: {msg_snip}"
-                        if resp.status_code in (400, 401, 403, 429):
-                            if "quota" in msg_snip.lower() or resp.status_code in (401, 403, 429):
-                                break
+                        clean_msg = _clean_err_text(resp.text)
+                        last_err = f"Key #{idx+1} ({mdl}) -> HTTP {resp.status_code}: {clean_msg}"
+                        if resp.status_code in (401, 403, 429):
+                            break
                 except Exception as ex:
                     last_err = f"Key #{idx+1} ({mdl}) -> {ex}"
     return "", last_err, ""
