@@ -1,0 +1,960 @@
+import re, html, asyncio
+from datetime import datetime, timezone
+from bson import ObjectId
+from pymongo import UpdateOne
+
+from aiogram import F, types
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
+from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
+
+PLUGIN_META = {
+    "id": "smart_db_matcher",
+    "name": "🗄️ Smart DB Auto-Matcher",
+    "version": "1.0",
+    "description": "শুধু শেষ ১টি Video ফরওয়ার্ডেই পুরো চ্যানেল ইনডেক্স + রিকোয়েস্ট ম্যাচ হলে সব Admin-কে প্রিভিউসহ ১-ক্লিক আপলোড অ্যালার্ট।",
+    "default_enabled": True,
+    "ui_slot": "",
+    "config_schema": [
+        {"key": "db_channels", "label": "ডাটাবেস চ্যানেল ID (-100..., প্রতি লাইনে একটি)", "type": "textarea", "default": ""},
+        {"key": "ai_match", "label": "Groq AI দিয়ে বাংলা/ভুল বানান ম্যাচ করবে?", "type": "boolean", "default": True},
+        {"key": "notify_requester", "label": "আপলোড হলে রিকোয়েস্ট করা ইউজারকে জানাবে?", "type": "boolean", "default": True}
+    ]
+}
+
+class DbMatcherState(StatesGroup):
+    waiting_thumb = State()
+    waiting_title = State()
+
+WAITING_ADDDB_ADMINS = set()
+SCAN_CONTROL = {"stop": False, "task": None}
+
+STOP_WORDS = {
+    "movie", "movies", "full", "hd", "hindi", "bangla", "bengali", "dubbed",
+    "download", "video", "series", "web", "season", "episode", "please",
+    "plz", "pls", "vai", "bhai", "bro", "sir", "upload", "need", "want",
+    "মুভি", "ভিডিও", "সিরিজ", "চাই", "দিন", "দেন", "ভাই", "আপলোড", "করুন", "হিন্দি", "বাংলা"
+}
+
+def _normalize_text(text: str) -> str:
+    s = re.sub(r"[._\-|/\[\](){}:;,+]+", " ", (text or "").lower())
+    return re.sub(r"\s+", " ", s).strip()
+
+def _extract_keywords(query: str) -> list:
+    norm = _normalize_text(query)
+    words = [w for w in norm.split() if len(w) >= 2 and w not in STOP_WORDS]
+    if not words:
+        words = [w for w in norm.split() if len(w) >= 1]
+    return words[:6]
+
+def _get_configured_channel_ids(p_cfg: dict) -> list:
+    raw = str(p_cfg.get("db_channels") or "")
+    out = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.lstrip("-").isdigit():
+            out.append(int(s))
+    return out
+
+def _extract_forward_channel(message: types.Message):
+    origin = getattr(message, "forward_origin", None)
+    if origin and getattr(origin, "type", "") == "channel":
+        chat = getattr(origin, "chat", None)
+        if chat:
+            return chat.id, (getattr(chat, "title", "") or str(chat.id)), origin.message_id
+
+    f_chat = getattr(message, "forward_from_chat", None)
+    f_mid = getattr(message, "forward_from_message_id", None)
+    if f_chat and f_mid:
+        return f_chat.id, (getattr(f_chat, "title", "") or str(f_chat.id)), f_mid
+
+    txt = (message.text or message.caption or "").strip()
+    m = re.search(r"t\.me/c/(\d+)/(\d+)", txt)
+    if m:
+        ch_id = int(f"-100{m.group(1)}")
+        return ch_id, str(ch_id), int(m.group(2))
+    return None, "", 0
+
+def _build_video_doc(channel_id: int, message_id: int, msg: types.Message, detect_quality_fn):
+    v = getattr(msg, "video", None)
+    if not v:
+        return None
+    f_name = getattr(v, "file_name", "") or ""
+    cap = getattr(msg, "caption", "") or ""
+    f_size = round((getattr(v, "file_size", 0) or 0) / (1024 * 1024), 2)
+    dur = getattr(v, "duration", 0) or 0
+    w = getattr(v, "width", 0) or 0
+    h = getattr(v, "height", 0) or 0
+    q_lbl, q_rnk = detect_quality_fn(f_name, cap, w, h)
+    display_name = (f_name or cap.splitlines()[0] if cap else "") or f"Video #{message_id}"
+    search_txt = _normalize_text(f"{f_name} {cap}")
+    return {
+        "channel_id": int(channel_id),
+        "message_id": int(message_id),
+        "file_id": v.file_id,
+        "file_name": f_name[:180],
+        "caption": cap[:500],
+        "display_name": display_name[:120],
+        "search_text": search_txt[:700],
+        "file_size": f_size,
+        "duration": dur,
+        "quality": q_lbl,
+        "quality_rank": q_rnk,
+        "indexed_at": datetime.now(timezone.utc)
+    }
+
+def setup(ctx):
+    main_ns = ctx.verify_telegram_init_data.__globals__
+    db = ctx.users_col.database
+    index_col = db["channel_index"]
+    requests_col = db["video_requests"]
+    detect_quality_fn = main_ns["detect_video_quality"]
+
+    async def _ensure_channel_saved(ch_id: int):
+        enabled, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
+        existing = _get_configured_channel_ids(p_cfg)
+        if ch_id not in existing:
+            existing.append(ch_id)
+            new_str = "\n".join(str(x) for x in existing)
+            await ctx.settings_col.update_one(
+                {"_id": "global"},
+                {"$set": {"plugins_config.smart_db_matcher.db_channels": new_str, "plugins_config.smart_db_matcher.enabled": True}},
+                upsert=True
+            )
+            sc = main_ns.get("SETTINGS_CACHE")
+            if isinstance(sc, dict):
+                sc["data"] = None
+
+    async def _flush_index_batch(docs: list):
+        if not docs:
+            return
+        ops = [
+            UpdateOne(
+                {"channel_id": d["channel_id"], "message_id": d["message_id"]},
+                {"$set": d},
+                upsert=True
+            )
+            for d in docs
+        ]
+        try:
+            await index_col.bulk_write(ops, ordered=False)
+        except Exception as ex:
+            print(f"[SmartDB BulkWrite Error] {ex}")
+
+    async def _run_scan_job(job: dict):
+        SCAN_CONTROL["stop"] = False
+        ch_id = int(job["channel_id"])
+        cur_id = int(job["cur_id"])
+        end_id = int(job["end_id"])
+        scanned = int(job.get("scanned", 0))
+        vids_found = int(job.get("videos_found", 0))
+        admin_id = int(job.get("admin_id", ctx.ADMIN_IDS[0] if ctx.ADMIN_IDS else 0))
+
+        dump_chat = main_ns.get("STORAGE_CHANNEL_ID") or admin_id
+        batch_docs = []
+        del_ids = []
+
+        try:
+            while cur_id <= end_id:
+                if SCAN_CONTROL["stop"]:
+                    await _flush_index_batch(batch_docs)
+                    if del_ids:
+                        try:
+                            await ctx.bot.delete_messages(dump_chat, del_ids)
+                        except Exception:
+                            pass
+                    job.update({"active": False, "cur_id": cur_id, "scanned": scanned, "videos_found": vids_found})
+                    await ctx.set_data("smart_db_matcher", "scan_job", job)
+                    if admin_id:
+                        await ctx.bot.send_message(admin_id, f"🛑 স্ক্যান থামানো হয়েছে (#{cur_id} পর্যন্ত)। মোট পাওয়া Video: <b>{vids_found} টি</b>", parse_mode="HTML")
+                    return
+
+                try:
+                    fwd = await ctx.bot.forward_message(
+                        chat_id=dump_chat,
+                        from_chat_id=ch_id,
+                        message_id=cur_id,
+                        disable_notification=True
+                    )
+                    del_ids.append(fwd.message_id)
+                    if fwd.video:
+                        doc = _build_video_doc(ch_id, cur_id, fwd, detect_quality_fn)
+                        if doc:
+                            batch_docs.append(doc)
+                            vids_found += 1
+                except TelegramRetryAfter as ra:
+                    await asyncio.sleep(ra.retry_after + 2)
+                    continue
+                except TelegramBadRequest:
+                    pass
+                except Exception as ex:
+                    print(f"[SmartDB Scan Skip {cur_id}] {ex}")
+
+                scanned += 1
+                cur_id += 1
+
+                if len(del_ids) >= 15:
+                    try:
+                        await ctx.bot.delete_messages(dump_chat, del_ids)
+                    except Exception:
+                        for mid in del_ids:
+                            try:
+                                await ctx.bot.delete_message(dump_chat, mid)
+                            except Exception:
+                                pass
+                    del_ids.clear()
+
+                if len(batch_docs) >= 20 or (scanned % 25 == 0):
+                    await _flush_index_batch(batch_docs)
+                    batch_docs.clear()
+                    job.update({"active": True, "cur_id": cur_id, "scanned": scanned, "videos_found": vids_found})
+                    await ctx.set_data("smart_db_matcher", "scan_job", job)
+
+                await asyncio.sleep(2.2)
+
+            await _flush_index_batch(batch_docs)
+            if del_ids:
+                try:
+                    await ctx.bot.delete_messages(dump_chat, del_ids)
+                except Exception:
+                    pass
+            job.update({"active": False, "cur_id": cur_id, "scanned": scanned, "videos_found": vids_found})
+            await ctx.set_data("smart_db_matcher", "scan_job", job)
+            if admin_id:
+                await ctx.bot.send_message(
+                    admin_id,
+                    f"🎉 <b>চ্যানেল স্ক্যান সম্পন্ন হয়েছে!</b>\n\n"
+                    f"• চ্যানেল: <code>{ch_id}</code>\n"
+                    f"• মোট চেক করা হয়েছে: <b>{scanned}</b> টি মেসেজ\n"
+                    f"• মোট Video সেভ হয়েছে: <b>{vids_found} টি</b> (শুধুমাত্র Video ফাইল)",
+                    parse_mode="HTML"
+                )
+        except Exception as e:
+            print(f"[SmartDB Scan Critical Error] {e}")
+
+    def _start_scan_bg(job: dict):
+        if SCAN_CONTROL["task"] and not SCAN_CONTROL["task"].done():
+            SCAN_CONTROL["stop"] = True
+        SCAN_CONTROL["task"] = asyncio.create_task(_run_scan_job(job))
+
+    async def _handle_adddb_forward(message: types.Message):
+        WAITING_ADDDB_ADMINS.discard(message.from_user.id)
+        ch_id, ch_title, last_mid = _extract_forward_channel(message)
+        if not ch_id or not last_mid:
+            await message.reply(
+                "⚠️ <b>চ্যানেল আইডি পাওয়া যায়নি!</b>\n\n"
+                "অনুগ্রহ করে চ্যানেল থেকে <b>Hide sender name ছাড়া</b> সাধারণভাবে শেষ ভিডিওটি Forward করুন অথবা ওই মেসেজের <code>t.me/c/...</code> লিংক পাঠান।",
+                parse_mode="HTML"
+            )
+            return
+
+        # Test bot access to the channel
+        try:
+            chat_info = await ctx.bot.get_chat(ch_id)
+            ch_title = chat_info.title or ch_title
+        except Exception:
+            await message.reply(
+                f"❌ বটটি চ্যানেল <code>{ch_id}</code>-এ অ্যাক্সেস পাচ্ছে না!\nআগে বটকে ওই চ্যানেলের <b>Admin</b> বানান, তারপর আবার চেষ্টা করুন।",
+                parse_mode="HTML"
+            )
+            return
+
+        await _ensure_channel_saved(ch_id)
+
+        # Index the forwarded video itself right away if it's a video
+        if message.video:
+            doc = _build_video_doc(ch_id, last_mid, message, detect_quality_fn)
+            if doc:
+                await _flush_index_batch([doc])
+
+        last_1000_start = max(1, last_mid - 999)
+        session_key = f"pending_scan_{message.from_user.id}"
+        await ctx.set_data("smart_db_matcher", session_key, {
+            "channel_id": ch_id,
+            "channel_title": ch_title,
+            "last_mid": last_mid
+        })
+
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"🚀 পুরো চ্যানেল স্ক্যান (1 → {last_mid})", callback_data=f"dbm_scan:all:{ch_id}:{last_mid}")],
+            [InlineKeyboardButton(text=f"⚡ শেষ ১০০০ পোস্ট স্ক্যান ({last_1000_start} → {last_mid})", callback_data=f"dbm_scan:1k:{ch_id}:{last_mid}")],
+            [InlineKeyboardButton(text="🟢 শুধু নতুন পোস্ট অটো-সেভ রাখুন", callback_data="dbm_scan:none:0:0")]
+        ])
+        await message.reply(
+            f"✅ <b>ডাটাবেস চ্যানেল যুক্ত হয়েছে!</b>\n\n"
+            f"📢 নাম: <b>{html.escape(ch_title)}</b>\n"
+            f"🆔 আইডি: <code>{ch_id}</code>\n"
+            f"🔢 শেষ মেসেজ নম্বর: <b>#{last_mid}</b>\n\n"
+            f"এখন থেকে নতুন সব Video অটোমেটিক সেভ হবে। পুরোনো Video-গুলো কীভাবে স্ক্যান করবেন? *(সার্ভার হ্যাং না করে ধীরগতিতে ব্যাকগ্রাউন্ডে চলবে)* 👇",
+            parse_mode="HTML", reply_markup=kb
+        )
+
+    # Outer middleware so /adddb forwarded video bypasses main.py's normal upload prompt
+    async def dbm_outer_middleware(handler, event: types.Message, data: dict):
+        if event.from_user and event.from_user.id in WAITING_ADDDB_ADMINS:
+            if event.text and event.text.startswith("/"):
+                WAITING_ADDDB_ADMINS.discard(event.from_user.id)
+                return await handler(event, data)
+            await _handle_adddb_forward(event)
+            return None
+        return await handler(event, data)
+
+    ctx.dp.message.outer_middleware(dbm_outer_middleware)
+
+    # Live Auto-Indexer: ONLY accepts Video files (NO documents!)
+    @ctx.bot_router.channel_post()
+    async def on_db_channel_post(message: types.Message):
+        if not message.video:
+            return
+        enabled, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
+        if not enabled:
+            return
+        db_chs = _get_configured_channel_ids(p_cfg)
+        if message.chat.id not in db_chs:
+            return
+        doc = _build_video_doc(message.chat.id, message.message_id, message, detect_quality_fn)
+        if doc:
+            await _flush_index_batch([doc])
+
+    # Admin Commands
+    @ctx.bot_router.message(Command("adddb"))
+    async def cmd_adddb(message: types.Message):
+        if message.from_user.id not in ctx.ADMIN_IDS:
+            return
+        WAITING_ADDDB_ADMINS.add(message.from_user.id)
+        await message.reply(
+            "📥 <b>ডাটাবেস চ্যানেল যুক্ত করুন:</b>\n\n"
+            "আপনার `-100...` ডাটাবেস চ্যানেলে গিয়ে **শুধুমাত্র একদম শেষ ভিডিওটি** এখানে Forward করুন *(অথবা শেষ মেসেজের লিংক দিন)*।\n\n"
+            "<i>(বাতিল করতে /cancel লিখুন)</i>",
+            parse_mode="HTML"
+        )
+
+    @ctx.bot_router.message(Command("cancel"))
+    async def cmd_cancel_dbm(message: types.Message, state: FSMContext):
+        if message.from_user.id not in ctx.ADMIN_IDS:
+            return
+        WAITING_ADDDB_ADMINS.discard(message.from_user.id)
+        if (await state.get_state() or "").startswith("DbMatcherState"):
+            await state.clear()
+            await message.reply("❌ বাতিল করা হয়েছে।")
+
+    @ctx.bot_router.message(Command("scanstatus"))
+    async def cmd_scanstatus(message: types.Message):
+        if message.from_user.id not in ctx.ADMIN_IDS:
+            return
+        job = await ctx.get_data("smart_db_matcher", "scan_job", {}) or {}
+        total_idx = await index_col.count_documents({})
+        if not job:
+            await message.reply(f"📊 মোট ইনডেক্স করা Video: <b>{total_idx} টি</b>\nকোনো স্ক্যান হিস্ট্রি নেই।", parse_mode="HTML")
+            return
+        tot = max(1, (job.get("end_id", 1) - job.get("start_id", 1) + 1))
+        done = max(0, job.get("cur_id", 1) - job.get("start_id", 1))
+        pct = min(100, round((done / tot) * 100, 1))
+        st = "🟢 চলমান" if job.get("active") else "⏸️ থামানো/সম্পন্ন"
+        await message.reply(
+            f"📊 <b>ডাটাবেস স্ক্যান স্ট্যাটাস:</b>\n\n"
+            f"• স্ট্যাটাস: <b>{st}</b>\n"
+            f"• চ্যানেল: <code>{job.get('channel_id')}</code>\n"
+            f"• প্রগ্রেস: <b>{done}/{tot} ({pct}%)</b>\n"
+            f"• এই স্ক্যানে পাওয়া Video: <b>{job.get('videos_found', 0)} টি</b>\n"
+            f"• মোট ইনডেক্সড Video: <b>{total_idx} টি</b>",
+            parse_mode="HTML"
+        )
+
+    @ctx.bot_router.message(Command("stopscan"))
+    async def cmd_stopscan(message: types.Message):
+        if message.from_user.id not in ctx.ADMIN_IDS:
+            return
+        SCAN_CONTROL["stop"] = True
+        await message.reply("⏳ স্ক্যান থামানোর নির্দেশ দেওয়া হয়েছে...")
+
+    @ctx.bot_router.message(Command("dbstats"))
+    async def cmd_dbstats(message: types.Message):
+        if message.from_user.id not in ctx.ADMIN_IDS:
+            return
+        _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
+        chs = _get_configured_channel_ids(p_cfg)
+        tot = await index_col.count_documents({})
+        await message.reply(
+            f"🗄️ <b>Smart DB Stats</b>\n\n"
+            f"• যুক্ত চ্যানেল: <b>{len(chs)} টি</b>\n"
+            f"• চ্যানেল লিস্ট: <code>{', '.join(str(c) for c in chs) or 'নেই'}</code>\n"
+            f"• মোট ইনডেক্সড Video: <b>{tot} টি</b>\n\n"
+            f"নতুন চ্যানেল যোগ করতে লিখুন: <code>/adddb</code>",
+            parse_mode="HTML"
+        )
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_scan:"))
+    async def cb_dbm_scan(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        _, mode, ch_str, last_str = call.data.split(":", 3)
+        if mode == "none":
+            await call.message.edit_text("✅ চ্যানেলটি যুক্ত আছে। এখন থেকে নতুন সব Video অটো-ইনডেক্স হবে।")
+            await call.answer()
+            return
+        ch_id = int(ch_str)
+        last_mid = int(last_str)
+        start_id = 1 if mode == "all" else max(1, last_mid - 999)
+        if SCAN_CONTROL["task"] and not SCAN_CONTROL["task"].done():
+            await call.answer("⚠️ একটি স্ক্যান ইতিমধ্যেই চলছে! /stopscan দিয়ে আগে সেটি থামান।", show_alert=True)
+            return
+        job = {
+            "active": True,
+            "channel_id": ch_id,
+            "start_id": start_id,
+            "cur_id": start_id,
+            "end_id": last_mid,
+            "scanned": 0,
+            "videos_found": 0,
+            "admin_id": call.from_user.id
+        }
+        await ctx.set_data("smart_db_matcher", "scan_job", job)
+        _start_scan_bg(job)
+        est_mins = max(1, round(((last_mid - start_id + 1) * 2.3) / 60))
+        await call.message.edit_text(
+            f"🚀 <b>ব্যাকগ্রাউন্ড স্ক্যান শুরু হয়েছে!</b>\n\n"
+            f"• রেঞ্জ: <b>#{start_id} → #{last_mid}</b>\n"
+            f"• আনুমানিক সময়: ~{est_mins} মিনিট (সার্ভার একদমই স্লো হবে না)\n"
+            f"• শুধুমাত্র আসল <b>Video</b> ফাইল নেওয়া হবে।\n\n"
+            f"প্রগ্রেস দেখতে: /scanstatus\nথামাতে: /stopscan",
+            parse_mode="HTML"
+        )
+        await call.answer()
+
+    # ---------------- REQUEST SEARCH & ADMIN ALERT FLOW ----------------
+    async def _search_index_for_title(title: str, p_cfg: dict, cfg: dict) -> list:
+        db_chs = _get_configured_channel_ids(p_cfg)
+        base_filter = {"channel_id": {"$in": db_chs}} if db_chs else {}
+        kws = _extract_keywords(title)
+        matches = []
+        if kws:
+            and_conds = [{"search_text": {"$regex": re.escape(w), "$options": "i"}} for w in kws]
+            q = {**base_filter, "$and": and_conds}
+            matches = await index_col.find(q).sort([("quality_rank", 1), ("message_id", -1)]).limit(15).to_list(15)
+
+        if not matches and p_cfg.get("ai_match", True) and cfg.get("groq_api_keys"):
+            call_groq = main_ns.get("call_groq_chat")
+            if callable(call_groq):
+                keys = [str(k).strip() for k in cfg.get("groq_api_keys", []) if str(k).strip()]
+                if keys:
+                    ai_txt, _, _ = await call_groq(
+                        keys,
+                        "Translate/correct this movie request into 1-3 short English search keywords only. No punctuation or extra text.",
+                        [{"role": "user", "content": title}],
+                        max_tokens=30,
+                        temperature=0.1
+                    )
+                    ai_kws = _extract_keywords(ai_txt)
+                    if ai_kws:
+                        and_conds = [{"search_text": {"$regex": re.escape(w), "$options": "i"}} for w in ai_kws]
+                        q = {**base_filter, "$and": and_conds}
+                        matches = await index_col.find(q).sort([("quality_rank", 1), ("message_id", -1)]).limit(15).to_list(15)
+        return matches
+
+    def _build_verify_ui(match_doc: dict):
+        req_id = match_doc["req_id"]
+        files = match_doc["files"]
+        sel = set(match_doc["selected"])
+        btns = []
+        for idx, f in enumerate(files):
+            mark = "✅" if idx in sel else "❌"
+            q_txt = f"[{f['quality']}] " if f.get("quality") else ""
+            sz = f"({round(f.get('file_size', 0))}MB)"
+            lbl = f"{mark} {idx+1}. {q_txt}{f['display_name'][:26]} {sz}"
+            btns.append([
+                InlineKeyboardButton(text=lbl, callback_data=f"dbm_tog:{req_id}:{idx}"),
+                InlineKeyboardButton(text="👁️ দেখুন", callback_data=f"dbm_prev:{req_id}:{idx}")
+            ])
+        btns.append([
+            InlineKeyboardButton(text=f"🚀 কনফার্ম — আপলোড ({len(sel)} টি)", callback_data=f"dbm_go:{req_id}"),
+            InlineKeyboardButton(text="❌ বাতিল", callback_data=f"dbm_ign:{req_id}")
+        ])
+        txt = (
+            f"🔍 <b>ফাইল যাচাই করুন:</b>\n"
+            f"🎬 রিকোয়েস্ট: <b>{html.escape(match_doc['req_title'])}</b>\n"
+            f"👤 ইউজার: {html.escape(match_doc['req_user_name'])}\n\n"
+            f"ভুল ফাইল থাকলে ট্যাপ করে ❌ করুন অথবা <b>👁️ দেখুন</b> বাটনে চাপ দিয়ে ফাইলটি ইনবক্সে প্লে করে যাচাই করুন 👇"
+        )
+        return txt, InlineKeyboardMarkup(inline_keyboard=btns)
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_open:"))
+    async def cb_dbm_open(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        req_id = call.data.split(":", 1)[1]
+        match_doc = await ctx.get_data("smart_db_matcher", f"match_{req_id}")
+        if not match_doc:
+            await call.answer("❌ ডেটা পাওয়া যায়নি!", show_alert=True)
+            return
+        if match_doc.get("status") == "done":
+            await call.answer("✅ এটি ইতিমধ্যেই আপলোড হয়ে গেছে!", show_alert=True)
+            return
+        txt, kb = _build_verify_ui(match_doc)
+        await call.message.edit_text(txt, parse_mode="HTML", reply_markup=kb)
+        await call.answer()
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_tog:"))
+    async def cb_dbm_tog(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        _, req_id, idx_s = call.data.split(":", 2)
+        idx = int(idx_s)
+        match_doc = await ctx.get_data("smart_db_matcher", f"match_{req_id}")
+        if not match_doc or match_doc.get("status") == "done":
+            await call.answer("⚠️ ইতিমধ্যেই সম্পন্ন বা বাতিল হয়েছে!", show_alert=True)
+            return
+        sel = set(match_doc["selected"])
+        if idx in sel:
+            sel.remove(idx)
+        else:
+            sel.add(idx)
+        match_doc["selected"] = sorted(sel)
+        await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
+        txt, kb = _build_verify_ui(match_doc)
+        await call.message.edit_text(txt, parse_mode="HTML", reply_markup=kb)
+        await call.answer()
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_prev:"))
+    async def cb_dbm_prev(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        _, req_id, idx_s = call.data.split(":", 2)
+        idx = int(idx_s)
+        match_doc = await ctx.get_data("smart_db_matcher", f"match_{req_id}")
+        if not match_doc or idx >= len(match_doc["files"]):
+            await call.answer("❌ ফাইল পাওয়া যায়নি!", show_alert=True)
+            return
+        f = match_doc["files"][idx]
+        try:
+            await ctx.bot.copy_message(
+                chat_id=call.from_user.id,
+                from_chat_id=f["channel_id"],
+                message_id=f["message_id"],
+                caption=f"👁️ <b>প্রিভিউ #{idx+1}:</b> {html.escape(f['display_name'])}\n📦 সাইজ: {f.get('file_size', 0)} MB",
+                parse_mode="HTML"
+            )
+            await call.answer("✅ প্রিভিউ পাঠানো হয়েছে!")
+        except Exception as ex:
+            await call.answer(f"❌ প্রিভিউ পাঠানো যায়নি: {str(ex)[:60]}", show_alert=True)
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_ign:"))
+    async def cb_dbm_ign(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        req_id = call.data.split(":", 1)[1]
+        match_doc = await ctx.get_data("smart_db_matcher", f"match_{req_id}")
+        if match_doc:
+            match_doc["status"] = "ignored"
+            await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
+        await call.message.edit_text("🗑️ রিকোয়েস্ট ম্যাচটি বাতিল করা হয়েছে।")
+        await call.answer()
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_go:"))
+    async def cb_dbm_go(call: types.CallbackQuery, state: FSMContext):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        req_id = call.data.split(":", 1)[1]
+        match_doc = await ctx.get_data("smart_db_matcher", f"match_{req_id}")
+        if not match_doc:
+            await call.answer("❌ ডেটা পাওয়া যায়নি!", show_alert=True)
+            return
+        if match_doc.get("status") == "done":
+            await call.answer("✅ আরেকজন এডমিন ইতিমধ্যেই এটি আপলোড করে দিয়েছেন!", show_alert=True)
+            return
+        sel = match_doc.get("selected") or []
+        if not sel:
+            await call.answer("⚠️ অন্তত ১টি ফাইল সিলেক্ট করুন!", show_alert=True)
+            return
+
+        storage_id = main_ns.get("STORAGE_CHANNEL_ID")
+        if not storage_id:
+            await call.answer("❌ STORAGE_CHANNEL_ID সেট করা নেই!", show_alert=True)
+            return
+
+        await call.message.edit_text("⏳ বাছাই করা ফাইলগুলো Storage Channel-এ কপি করা হচ্ছে...")
+        await call.answer()
+
+        copied_parts = []
+        for idx in sel:
+            if idx >= len(match_doc["files"]):
+                continue
+            f = match_doc["files"][idx]
+            try:
+                copied = await ctx.bot.copy_message(
+                    chat_id=storage_id,
+                    from_chat_id=f["channel_id"],
+                    message_id=f["message_id"]
+                )
+                copied_parts.append({
+                    "file_id": f["file_id"],
+                    "message_id": copied.message_id,
+                    "file_size": f.get("file_size", 0),
+                    "duration": f.get("duration", 0),
+                    "quality": f.get("quality", ""),
+                    "quality_rank": f.get("quality_rank", 0),
+                    "file_name": f.get("file_name", ""),
+                    "caption": f.get("caption", "")
+                })
+                await asyncio.sleep(0.3)
+            except Exception as ex:
+                print(f"[SmartDB Copy Error] {ex}")
+
+        if not copied_parts:
+            await call.message.edit_text("❌ ফাইলগুলো কপি করা যায়নি! চ্যানেলে বটের পারমিশন চেক করুন।")
+            return
+
+        await state.update_data(
+            dbm_req_id=req_id,
+            dbm_req_uid=match_doc.get("req_user_id"),
+            dbm_req_title=match_doc.get("req_title", "Untitled"),
+            dbm_parts=copied_parts
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🎬 Movie", callback_data="dbm_type:movie"),
+                InlineKeyboardButton(text="📺 Web Series", callback_data="dbm_type:series")
+            ],
+            [
+                InlineKeyboardButton(text="🎥 সাধারণ ভিডিও", callback_data="dbm_type:video"),
+                InlineKeyboardButton(text="❌ বাতিল", callback_data="dbm_ign:" + req_id)
+            ]
+        ])
+        await call.message.edit_text(
+            f"✅ <b>{len(copied_parts)}টি ফাইল</b> প্রস্তুত!\n\nএটি কোন ধরনের কনটেন্ট?",
+            parse_mode="HTML", reply_markup=kb
+        )
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_type:"))
+    async def cb_dbm_type(call: types.CallbackQuery, state: FSMContext):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        ctype = call.data.split(":", 1)[1]
+        await state.update_data(dbm_ctype=ctype, dbm_cat="", dbm_cat_name="", dbm_is18=False)
+        cfg = await ctx.get_settings()
+        cats = main_ns["get_cfg_categories"](cfg)
+        btns, row = [], []
+        for c in cats:
+            prefix = "🔞 " if c.get("is_18") else "📂 "
+            row.append(InlineKeyboardButton(text=f"{prefix}{c['name']}", callback_data=f"dbm_cat:{c['id']}"))
+            if len(row) == 2:
+                btns.append(row)
+                row = []
+        if row:
+            btns.append(row)
+        btns.append([InlineKeyboardButton(text="🟡 Skip Category", callback_data="dbm_cat:skip")])
+        await call.message.edit_text("📂 <b>Category</b> সিলেক্ট করুন:", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
+        await call.answer()
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_cat:"))
+    async def cb_dbm_cat(call: types.CallbackQuery, state: FSMContext):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        cat_id = call.data.split(":", 1)[1]
+        if cat_id != "skip":
+            cfg = await ctx.get_settings()
+            cats = main_ns["get_cfg_categories"](cfg)
+            cat_obj = next((c for c in cats if c.get("id") == cat_id), None)
+            if cat_obj:
+                await state.update_data(dbm_cat=cat_obj["id"], dbm_cat_name=cat_obj["name"], dbm_is18=bool(cat_obj.get("is_18", False)))
+
+        await state.set_state(DbMatcherState.waiting_thumb)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🟡 Skip Thumbnail", callback_data="dbm_skip_thumb")]])
+        await call.message.edit_text("🖼️ এখন মুভির <b>Thumbnail ছবি</b> পাঠান:", parse_mode="HTML", reply_markup=kb)
+        await call.answer()
+
+    async def _ask_title_step(target_msg, state: FSMContext, edit_mode: bool):
+        data = await state.get_data()
+        sug_title = str(data.get("dbm_req_title") or "Untitled").strip()
+        await state.set_state(DbMatcherState.waiting_title)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=f"✅ \"{sug_title[:28]}\" ব্যবহার করুন", callback_data="dbm_use_req_title")
+        ]])
+        txt = f"✏️ এখন মুভির <b>Title</b> লিখুন (অথবা নিচের বাটনে চাপ দিয়ে রিকোয়েস্টের নামটিই ব্যবহার করুন):"
+        if edit_mode:
+            await target_msg.edit_text(txt, parse_mode="HTML", reply_markup=kb)
+        else:
+            await target_msg.reply(txt, parse_mode="HTML", reply_markup=kb)
+
+    @ctx.bot_router.callback_query(DbMatcherState.waiting_thumb, F.data == "dbm_skip_thumb")
+    async def cb_dbm_skip_thumb(call: types.CallbackQuery, state: FSMContext):
+        await state.update_data(dbm_thumb="", dbm_thumb_fid="", dbm_thumb_mid=None)
+        await _ask_title_step(call.message, state, edit_mode=True)
+        await call.answer()
+
+    @ctx.bot_router.message(DbMatcherState.waiting_thumb, F.photo | F.document)
+    async def handle_dbm_thumb(message: types.Message, state: FSMContext):
+        if message.from_user.id not in ctx.ADMIN_IDS:
+            return
+        if message.photo:
+            fid = message.photo[-1].file_id
+            is_p = True
+        elif message.document and (message.document.mime_type or "").startswith("image/"):
+            fid = message.document.file_id
+            is_p = False
+        else:
+            await message.reply("⚠️ অনুগ্রহ করে একটি ছবি পাঠান অথবা Skip চাপুন।")
+            return
+
+        wait_m = await message.reply("⏳ Thumbnail প্রসেসিং ও সেভ হচ্ছে...")
+        try:
+            thumb_url = await main_ns["process_and_upload_thumb"](fid)
+        except Exception:
+            thumb_url = ""
+
+        storage_id = main_ns.get("STORAGE_CHANNEL_ID")
+        thumb_mid = None
+        if storage_id:
+            try:
+                if is_p:
+                    c = await ctx.bot.copy_message(storage_id, message.chat.id, message.message_id)
+                    thumb_mid = c.message_id
+                else:
+                    s = await ctx.bot.send_photo(storage_id, photo=fid)
+                    fid = s.photo[-1].file_id
+                    thumb_mid = s.message_id
+            except Exception:
+                pass
+
+        await state.update_data(dbm_thumb=thumb_url, dbm_thumb_fid=fid, dbm_thumb_mid=thumb_mid)
+        await _ask_title_step(wait_m, state, edit_mode=True)
+
+    async def _publish_final_movie(target_msg, state: FSMContext, title: str, edit_mode: bool):
+        data = await state.get_data()
+        req_id = data.get("dbm_req_id", "")
+        req_uid = data.get("dbm_req_uid")
+        ctype = data.get("dbm_ctype", "movie")
+        raw_parts = data.get("dbm_parts") or []
+        await state.clear()
+
+        if not raw_parts:
+            txt = "⚠️ কোনো ফাইল পাওয়া যায়নি!"
+            await (target_msg.edit_text(txt) if edit_mode else target_msg.reply(txt))
+            return
+
+        upsert_movie = main_ns["upsert_movie_part"]
+        clean_part = main_ns["clean_part_for_db"]
+        fmt_title = main_ns["format_part_title"]
+
+        if ctype == "movie":
+            final_parts = []
+            for p in raw_parts:
+                final_parts, _, _ = upsert_movie(final_parts, clean_part({**p, "part_num": 1, "title": ""}), sort_parts=True)
+        elif ctype == "series":
+            append_series = main_ns["append_series_part"]
+            sort_series = main_ns["sort_series_parts_order"]
+            final_parts, cur_s, ep_cur = [], 1, 1
+            for p in raw_parts:
+                final_parts, _, cur_s, ep_cur = append_series(final_parts, p, "auto", cur_s, ep_cur)
+            final_parts = sort_series(final_parts)
+        else:
+            final_parts = []
+            for i, p in enumerate(raw_parts, start=1):
+                item = dict(p)
+                item["part_num"] = i
+                item["title"] = fmt_title(ctype, i, item.get("quality", ""), item.get("file_size", 0))
+                final_parts.append(clean_part(item))
+
+        now = datetime.now(timezone.utc)
+        last_v = await ctx.videos_col.find_one({"serial_num": {"$exists": True}}, sort=[("serial_num", -1)])
+        next_serial = (last_v["serial_num"] + 1) if last_v else 1
+
+        doc = {
+            "serial_num": next_serial,
+            "title": title,
+            "content_type": ctype,
+            "series_mode": "auto" if ctype == "series" else "",
+            "category": data.get("dbm_cat", ""),
+            "category_name": data.get("dbm_cat_name", ""),
+            "is_18": bool(data.get("dbm_is18", False)),
+            "thumbnail": data.get("dbm_thumb", ""),
+            "thumb_file_id": data.get("dbm_thumb_fid", ""),
+            "thumb_msg_id": data.get("dbm_thumb_mid"),
+            "parts": final_parts,
+            "protect_content": False,
+            "is_published": True,
+            "views": 0,
+            "repost_count": 0,
+            "last_viewed_at": now,
+            "created_at": now,
+            "original_created_at": now
+        }
+        res = await ctx.videos_col.insert_one(doc)
+        vid_id = str(res.inserted_id)
+        doc["_id"] = res.inserted_id
+        ctx.clear_feed_cache()
+
+        # Send channel notification
+        try:
+            await main_ns["send_channel_notification"](doc)
+        except Exception:
+            pass
+
+        # Mark match done & remove from requests list
+        if req_id:
+            match_doc = await ctx.get_data("smart_db_matcher", f"match_{req_id}")
+            if match_doc:
+                match_doc["status"] = "done"
+                await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
+            if ObjectId.is_valid(req_id):
+                await requests_col.delete_one({"_id": ObjectId(req_id)})
+
+        # Notify the user who requested it
+        _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
+        if p_cfg.get("notify_requester", True) and req_uid and ctx.mini_app_url:
+            try:
+                kb = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="🟢 এখনই দেখুন (Watch Now)", web_app=WebAppInfo(url=f"{ctx.mini_app_url}?vid={vid_id}"))
+                ]])
+                await ctx.bot.send_message(
+                    int(req_uid),
+                    f"🎉 <b>সুখবর! আপনার রিকোয়েস্ট করা মুভিটি আপলোড হয়েছে!</b>\n\n"
+                    f"🎬 <b>#{next_serial:02d} {html.escape(title)}</b>\n"
+                    f"👇 নিচের বাটনে চাপ দিয়ে এখনই দেখুন:",
+                    parse_mode="HTML", reply_markup=kb
+                )
+            except Exception:
+                pass
+
+        done_txt = (
+            f"🎉 <b>সফলভাবে পোস্ট হয়েছে!</b>\n\n"
+            f"🎬 <b>#{next_serial:02d} {html.escape(title)}</b>\n"
+            f"📦 মোট ফাইল: <b>{len(final_parts)} টি</b>\n"
+            f"✅ মিনি অ্যাপ, নোটিফিকেশন চ্যানেল ও রিকোয়েস্ট করা ইউজারকে জানানো হয়েছে!"
+        )
+        if edit_mode:
+            await target_msg.edit_text(done_txt, parse_mode="HTML")
+        else:
+            await target_msg.reply(done_txt, parse_mode="HTML")
+
+    @ctx.bot_router.callback_query(DbMatcherState.waiting_title, F.data == "dbm_use_req_title")
+    async def cb_dbm_use_req_title(call: types.CallbackQuery, state: FSMContext):
+        data = await state.get_data()
+        title = str(data.get("dbm_req_title") or "Untitled").strip()
+        await _publish_final_movie(call.message, state, title, edit_mode=True)
+        await call.answer()
+
+    @ctx.bot_router.message(DbMatcherState.waiting_title, F.text)
+    async def handle_dbm_title_text(message: types.Message, state: FSMContext):
+        if message.from_user.id not in ctx.ADMIN_IDS:
+            return
+        title = message.text.strip()
+        if len(title) < 2:
+            await message.reply("⚠️ সঠিক টাইটেল লিখুন!")
+            return
+        await _publish_final_movie(message, state, title, edit_mode=False)
+
+    # ---------------- BACKGROUND WATCHER & INDEXES ----------------
+    async def _request_watcher_loop():
+        await asyncio.sleep(10)
+        while True:
+            try:
+                enabled, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
+                if enabled:
+                    new_reqs = await requests_col.find({"dbm_checked": {"$ne": True}}).sort("created_at", -1).limit(5).to_list(5)
+                    cfg = await ctx.get_settings() if new_reqs else None
+                    for req in new_reqs:
+                        await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_checked": True}})
+                        r_title = (req.get("title") or "").strip()
+                        r_uid = req.get("user_id")
+                        r_name = req.get("name", "User")
+                        req_id = str(req["_id"])
+                        if len(r_title) < 2:
+                            continue
+
+                        # 1) Check if already exists in Mini App
+                        kws = _extract_keywords(r_title)
+                        already_live = None
+                        if kws:
+                            and_c = [{"title": {"$regex": re.escape(w), "$options": "i"}} for w in kws[:3]]
+                            already_live = await ctx.videos_col.find_one({"is_published": {"$ne": False}, "$and": and_c})
+
+                        if already_live:
+                            if p_cfg.get("notify_requester", True) and r_uid and ctx.mini_app_url:
+                                try:
+                                    kb = InlineKeyboardMarkup(inline_keyboard=[[
+                                        InlineKeyboardButton(text="🎬 এখনই দেখুন", web_app=WebAppInfo(url=f"{ctx.mini_app_url}?vid={str(already_live['_id'])}"))
+                                    ]])
+                                    await ctx.bot.send_message(
+                                        int(r_uid),
+                                        f"💡 <b>{html.escape(already_live['title'])}</b> ইতিমধ্যেই আমাদের অ্যাপে রয়েছে! নিচের বাটনে চাপুন 👇",
+                                        parse_mode="HTML", reply_markup=kb
+                                    )
+                                except Exception:
+                                    pass
+                            continue
+
+                        # 2) Search in channel_index
+                        matches = await _search_index_for_title(r_title, p_cfg, cfg)
+                        if not matches:
+                            continue
+
+                        files_data = [
+                            {
+                                "channel_id": m["channel_id"],
+                                "message_id": m["message_id"],
+                                "file_id": m["file_id"],
+                                "file_name": m.get("file_name", ""),
+                                "caption": m.get("caption", ""),
+                                "display_name": m.get("display_name", "Video"),
+                                "file_size": m.get("file_size", 0),
+                                "duration": m.get("duration", 0),
+                                "quality": m.get("quality", ""),
+                                "quality_rank": m.get("quality_rank", 0)
+                            }
+                            for m in matches[:12]
+                        ]
+                        match_doc = {
+                            "req_id": req_id,
+                            "req_user_id": r_uid,
+                            "req_user_name": r_name,
+                            "req_title": r_title,
+                            "files": files_data,
+                            "selected": list(range(len(files_data))),
+                            "status": "pending"
+                        }
+                        await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
+
+                        kb = InlineKeyboardMarkup(inline_keyboard=[
+                            [InlineKeyboardButton(text=f"🔍 ফাইল যাচাই ও পোস্ট ({len(files_data)} টি)", callback_data=f"dbm_open:{req_id}")],
+                            [InlineKeyboardButton(text="❌ ইগনোর করুন", callback_data=f"dbm_ign:{req_id}")]
+                        ])
+                        alert_txt = (
+                            f"📩 <b>নতুন মুভি রিকোয়েস্ট ম্যাচ পাওয়া গেছে!</b>\n\n"
+                            f"👤 ইউজার: <b>{html.escape(r_name)}</b>\n"
+                            f"🎬 খুঁজেছে: <b>{html.escape(r_title)}</b>\n"
+                            f"📦 আপনার ডাটাবেস চ্যানেলে <b>{len(files_data)}টি Video ফাইল</b> পাওয়া গেছে!\n\n"
+                            f"ফাইলগুলো ঠিক আছে কি না যাচাই করে ১ ক্লিকে পোস্ট করতে নিচের বাটনে চাপুন 👇"
+                        )
+                        for aid in ctx.ADMIN_IDS:
+                            try:
+                                await ctx.bot.send_message(aid, alert_txt, parse_mode="HTML", reply_markup=kb)
+                            except Exception:
+                                pass
+            except Exception as e:
+                print(f"[SmartDB Watcher Error] {e}")
+            await asyncio.sleep(15)
+
+    setup._start_scan_bg = _start_scan_bg
+    setup._watcher_fn = _request_watcher_loop
+    setup._index_col = index_col
+
+async def on_startup(ctx):
+    index_col = setup._index_col
+    try:
+        await index_col.create_index([("channel_id", 1), ("message_id", 1)], unique=True)
+        await index_col.create_index("search_text")
+    except Exception:
+        pass
+
+    asyncio.create_task(setup._watcher_fn())
+
+    # Resume unfinished scan automatically if server restarted
+    job = await ctx.get_data("smart_db_matcher", "scan_job", {})
+    if isinstance(job, dict) and job.get("active") and job.get("cur_id", 1) <= job.get("end_id", 0):
+        print(f"[SmartDB] Resuming channel scan {job.get('channel_id')} from #{job.get('cur_id')}")
+        setup._start_scan_bg(job)
