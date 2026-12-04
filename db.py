@@ -21,6 +21,7 @@ requests_col = db["video_requests"]
 support_col = db["support_tickets"]
 chat_col = db["chat_messages"]
 activity_col = db["live_activity"]
+plugins_data_col = db["plugins_data"]
 
 DEFAULT_SETTINGS = {
     "_id": "global",
@@ -89,7 +90,9 @@ DEFAULT_SETTINGS = {
     "ai_bot_avatar": "",
     "ai_bot_style": "মিষ্টি, মজার ও হালকা রোমান্টিক",
     "ai_cooldown_sec": 8,
-    "groq_api_keys": []
+    "groq_api_keys": [],
+    # Universal Plugin Configurations
+    "plugins_config": {}
 }
 
 async def init_db():
@@ -124,6 +127,8 @@ async def init_db():
     await activity_col.create_index([("created_at", -1)])
     await activity_col.create_index("created_at", expireAfterSeconds=86400)
 
+    await plugins_data_col.create_index([("plugin_id", 1), ("key", 1)], unique=True)
+
     if not await settings_col.find_one({"_id": "global"}):
         await settings_col.insert_one(DEFAULT_SETTINGS.copy())
 
@@ -138,4 +143,6 @@ async def get_settings():
     merged = DEFAULT_SETTINGS.copy()
     if doc:
         merged.update(doc)
+    if not isinstance(merged.get("plugins_config"), dict):
+        merged["plugins_config"] = {}
     return merged
