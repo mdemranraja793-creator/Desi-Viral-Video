@@ -35,12 +35,13 @@
       </div>
     </header>
 
-    <!-- 5-Folder Navigation Bar -->
+    <!-- Navigation Bar -->
     <nav class="flex gap-2 overflow-x-auto no-scrollbar pb-1 border-b border-white/10">
       <button onclick="openFolder('dashboard')" id="tab-dashboard" class="px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-gradient-to-r from-cyan-400 to-blue-500 text-black shadow">📊 ড্যাশবোর্ড</button>
       <button onclick="openFolder('videos')" id="tab-videos" class="px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-white/5 text-gray-300 border border-white/10">🎬 ভিডিও ও রিপোস্ট</button>
       <button onclick="openFolder('chat')" id="tab-chat" class="px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-white/5 text-gray-300 border border-white/10">💬 চ্যাট ও রিকোয়েস্ট (<span id="reqCountBadge">0</span>)</button>
       <button onclick="openFolder('marketing')" id="tab-marketing" class="px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-white/5 text-gray-300 border border-white/10">📢 মার্কেটিং ও কয়েন</button>
+      <button onclick="openFolder('plugins')" id="tab-plugins" class="px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-white/5 text-gray-300 border border-white/10">🧩 প্লাগইনস (<span id="pluginCountBadge">0</span>)</button>
       <button onclick="openFolder('settings')" id="tab-settings" class="px-4 py-2.5 rounded-xl text-xs font-extrabold whitespace-nowrap bg-white/5 text-gray-300 border border-white/10">⚙️ সেটিংস</button>
     </nav>
 
@@ -160,7 +161,6 @@
           <button onclick="allowForwardAll()" class="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/30 text-amber-300 text-xs font-bold">🔓 সবগুলোতে Forward ON</button>
         </div>
 
-        <!-- Video Search & Filter Toolbar -->
         <div class="flex flex-wrap gap-2 items-center">
           <input id="admSearchInput" oninput="filterAdminVideos()" type="text" placeholder="🔍 নাম বা #সিরিয়াল দিয়ে খুঁজুন..." class="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl bg-black/40 border border-white/10 text-xs focus:outline-none focus:border-cyan-400" />
           <select id="admCatFilter" onchange="filterAdminVideos()" class="px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-xs text-gray-300">
@@ -248,7 +248,23 @@
       </div>
     </section>
 
-    <!-- ==================== FOLDER 5: SETTINGS ==================== -->
+    <!-- ==================== FOLDER 5: DYNAMIC PLUGINS MANAGER ==================== -->
+    <section id="folder-plugins" class="hidden space-y-4">
+      <div class="glass p-5 rounded-2xl space-y-3">
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <div>
+            <h2 class="font-bold text-base text-cyan-400">🧩 অটো প্লাগইন ম্যানেজার</h2>
+            <p class="text-xs text-gray-400 mt-0.5">সার্ভারে <code class="text-cyan-300">plugins/*.py</code> রাখলে তার কন্ট্রোল এখানে অটোমেটিক চলে আসবে।</p>
+          </div>
+          <button onclick="loadPlugins()" class="px-3 py-1.5 rounded-xl bg-white/10 text-xs font-bold">🔄 Reload</button>
+        </div>
+        <div id="pluginsList" class="space-y-3 pt-1">
+          <p class="text-xs text-gray-400">লোড হচ্ছে...</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 6: SETTINGS ==================== -->
     <section id="folder-settings" class="hidden space-y-5">
       <div class="glass p-5 rounded-2xl space-y-4">
         <h2 class="font-bold text-base text-cyan-400">⚙️ বিজ্ঞাপন, ভাইরাল গ্রোথ ও চ্যানেল সেটিংস</h2>
@@ -373,8 +389,8 @@
           <div class="space-y-1.5">
             <label class="text-xs text-gray-400">প্রোফাইল ছবি</label>
             <div class="flex items-center gap-2">
-              <img id="aiAvatarPreview" src="https://via.placeholder.com/80" class="w-10 h-10 rounded-full object-cover border border-pink-400/40 shrink-0 bg-white/5"/>
-              <input id="sAiAvatar" placeholder="https://..." oninput="document.getElementById('aiAvatarPreview').src=this.value||'https://via.placeholder.com/80'" class="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs"/>
+              <img id="aiAvatarPreview" class="w-10 h-10 rounded-full object-cover border border-pink-400/40 shrink-0 bg-white/5"/>
+              <input id="sAiAvatar" placeholder="https://..." oninput="document.getElementById('aiAvatarPreview').src=this.value||FALLBACK_AVATAR" class="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs"/>
               <button type="button" onclick="pickAiAvatar()" class="px-3 py-2 rounded-xl bg-pink-500/20 border border-pink-400/30 text-pink-300 text-xs font-bold shrink-0">📷 আপলোড</button>
             </div>
           </div>
@@ -418,8 +434,15 @@
 
 <script>
 let PASS = "", statsTimer = null, chatTimer = null, MAINT_MODE = false, CHAT_ENABLED = true, TASKS_ARR = [], CATS_ARR = [], THUMB_EDIT_ID = "";
-let ALL_VIDS_RAW = [];
-const FOLDERS = ["dashboard", "videos", "chat", "marketing", "settings"];
+let ALL_VIDS_RAW = [], PLUGINS_LIST = [];
+const FOLDERS = ["dashboard", "videos", "chat", "marketing", "plugins", "settings"];
+
+const FALLBACK_THUMB = "data:image/svg+xml;utf8," + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="#0f172a"/><text x="80" y="50" font-family="sans-serif" font-size="11" fill="#64748b" text-anchor="middle">No Poster</text></svg>'
+);
+const FALLBACK_AVATAR = "data:image/svg+xml;utf8," + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" fill="#1e293b"/><text x="40" y="48" font-family="sans-serif" font-size="26" text-anchor="middle">👩</text></svg>'
+);
 
 function esc(str) {
   return String(str || "").replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
@@ -440,9 +463,32 @@ function openFolder(name) {
 async function admApi(url, method="GET", body=null) {
   const opts = { method, headers: { "Content-Type": "application/json", "x-admin-pass": PASS } };
   if (body) opts.body = JSON.stringify(body);
-  const res = await fetch(url, opts);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || "Unauthorized or Error");
+  let res;
+  try {
+    res = await fetch(url, opts);
+  } catch {
+    const err = new Error("ইন্টারনেট বা সার্ভার কানেকশন ব্যর্থ হয়েছে!");
+    err.status = 0;
+    throw err;
+  }
+  const raw = await res.text();
+  let data = {};
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      const err = new Error(res.status >= 500 || raw.trim().startsWith("<")
+        ? "সার্ভার সাময়িকভাবে ব্যস্ত বা টাইমআউট হয়েছে!"
+        : "অপ্রত্যাশিত সার্ভার রেসপন্স!");
+      err.status = res.status;
+      throw err;
+    }
+  }
+  if (!res.ok) {
+    const err = new Error(data.detail || `Error (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -458,9 +504,13 @@ async function login() {
     clearInterval(chatTimer);
     statsTimer = setInterval(refreshStatsOnly, 20000);
     chatTimer = setInterval(loadAdminChat, 6000);
-  } catch { 
-    localStorage.removeItem("vv_adm_pass");
-    alert("ভুল পাসওয়ার্ড!"); 
+  } catch (e) {
+    if (e.status === 403 || e.status === 401) {
+      localStorage.removeItem("vv_adm_pass");
+      alert("ভুল পাসওয়ার্ড!");
+    } else {
+      alert(e.message || "সার্ভার কানেক্ট করা যায়নি!");
+    }
   }
 }
 
@@ -469,8 +519,8 @@ function logout() {
   location.reload();
 }
 
-// Auto Session Login
 window.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("aiAvatarPreview").src = FALLBACK_AVATAR;
   const saved = localStorage.getItem("vv_adm_pass");
   if (saved) {
     document.getElementById("adminPass").value = saved;
@@ -554,6 +604,93 @@ async function toggleChatEnabled() {
   CHAT_ENABLED = !CHAT_ENABLED;
   await admApi("/api/admin/settings", "POST", { chat_enabled: CHAT_ENABLED });
   updateChatToggleBtn();
+}
+
+// ---------------- DYNAMIC PLUGINS MANAGER ----------------
+async function loadPlugins() {
+  try {
+    PLUGINS_LIST = await admApi("/api/admin/plugins");
+    document.getElementById("pluginCountBadge").innerText = PLUGINS_LIST.length;
+    const box = document.getElementById("pluginsList");
+    if (!PLUGINS_LIST.length) {
+      box.innerHTML = `
+        <div class="p-4 rounded-xl bg-black/40 border border-white/10 text-xs text-gray-300 space-y-1.5">
+          <div class="font-bold text-amber-300">এখনো কোনো প্লাগইন ইনস্টল করা নেই।</div>
+          <p class="text-gray-400">ভবিষ্যতে যখনই নতুন কোনো ফিচারের প্লাগইন (<code>plugins/example.py</code>) সার্ভারে রাখবেন, সেটি অটোমেটিক এখানে লোড হয়ে যাবে।</p>
+        </div>`;
+      return;
+    }
+
+    box.innerHTML = PLUGINS_LIST.map(p => {
+      const schema = p.config_schema || [];
+      const fieldsHtml = schema.map(f => {
+        const val = (p.config && p.config[f.key] !== undefined) ? p.config[f.key] : (f.default ?? "");
+        const fid = `plg_${p.id}_${f.key}`;
+        if (f.type === "boolean") {
+          return `
+            <div>
+              <label class="text-[11px] text-gray-400">${esc(f.label || f.key)}</label>
+              <select id="${esc(fid)}" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs">
+                <option value="true" ${val ? "selected" : ""}>🟢 ON</option>
+                <option value="false" ${!val ? "selected" : ""}>🔴 OFF</option>
+              </select>
+            </div>`;
+        }
+        if (f.type === "textarea") {
+          return `
+            <div class="sm:col-span-2">
+              <label class="text-[11px] text-gray-400">${esc(f.label || f.key)}</label>
+              <textarea id="${esc(fid)}" rows="2" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs">${esc(val)}</textarea>
+            </div>`;
+        }
+        const inpType = f.type === "number" ? "number" : "text";
+        return `
+          <div>
+            <label class="text-[11px] text-gray-400">${esc(f.label || f.key)}</label>
+            <input id="${esc(fid)}" type="${inpType}" value="${esc(val)}" class="w-full mt-1 px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs"/>
+          </div>`;
+      }).join("");
+
+      return `
+        <div class="p-4 rounded-2xl bg-black/40 border border-white/10 space-y-3">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <div>
+              <div class="flex items-center gap-2">
+                <b class="text-sm text-white">${esc(p.name)}</b>
+                <span class="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-bold">v${esc(p.version)}</span>
+                ${p.ui_slot ? `<span class="px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[10px] font-bold">Slot: ${esc(p.ui_slot)}</span>` : ""}
+              </div>
+              ${p.description ? `<p class="text-[11px] text-gray-400 mt-0.5">${esc(p.description)}</p>` : ""}
+            </div>
+            <select id="plg_en_${esc(p.id)}" class="px-3 py-1.5 rounded-xl bg-black/60 border border-white/15 text-xs font-bold">
+              <option value="true" ${p.enabled ? "selected" : ""}>🟢 Active (ON)</option>
+              <option value="false" ${!p.enabled ? "selected" : ""}>🔴 Disabled (OFF)</option>
+            </select>
+          </div>
+          ${fieldsHtml ? `<div class="grid sm:grid-cols-2 gap-3">${fieldsHtml}</div>` : ""}
+          <button onclick="savePluginConfig('${esc(p.id)}')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 text-black font-bold text-xs">💾 Save ${esc(p.name)}</button>
+        </div>`;
+    }).join("");
+  } catch {}
+}
+
+async function savePluginConfig(pid) {
+  const plg = PLUGINS_LIST.find(x => x.id === pid);
+  if (!plg) return;
+  const enabled = document.getElementById(`plg_en_${pid}`).value === "true";
+  const cfgObj = {};
+  for (const f of (plg.config_schema || [])) {
+    const el = document.getElementById(`plg_${pid}_${f.key}`);
+    if (!el) continue;
+    if (f.type === "boolean") cfgObj[f.key] = el.value === "true";
+    else if (f.type === "number") cfgObj[f.key] = Number(el.value || 0);
+    else cfgObj[f.key] = el.value;
+  }
+  try {
+    await admApi(`/api/admin/plugins/${pid}/config`, "POST", { enabled, config: cfgObj });
+    alert("✅ প্লাগইন সেটিংস সেভ হয়েছে!");
+    loadPlugins();
+  } catch (e) { alert(e.message); }
 }
 
 async function loadAdminChat() {
@@ -670,7 +807,7 @@ function uploadAiAvatar() {
       }
       canvas.width = w; canvas.height = h;
       canvas.getContext("2d").drawImage(img, 0, 0, w, h);
-      const b64 = canvas.toDataURL("image/jpeg", 0.9);
+      const b64 = canvas.toDataURL("image/jpeg", 0.88);
       try {
         const res = await admApi("/api/admin/upload-ai-avatar", "POST", { photo_base64: b64 });
         document.getElementById("sAiAvatar").value = res.url;
@@ -687,9 +824,9 @@ function uploadAiAvatar() {
 function renderCatAdmin() {
   const box = document.getElementById("catAdminList");
   const filterSel = document.getElementById("admCatFilter");
-  
+
   if (filterSel) {
-    filterSel.innerHTML = `<option value="all">সব ক্যাটাগরি</option>` + 
+    filterSel.innerHTML = `<option value="all">সব ক্যাটাগরি</option>` +
       CATS_ARR.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
   }
 
@@ -758,8 +895,8 @@ function filterAdminVideos() {
 
   const filtered = ALL_VIDS_RAW.filter(v => {
     const matchCat = (cat === "all") || (v.category === cat) || (v.category_name && v.category_name.toLowerCase() === cat.toLowerCase());
-    const matchSearch = !q || 
-      (v.title && v.title.toLowerCase().includes(q)) || 
+    const matchSearch = !q ||
+      (v.title && v.title.toLowerCase().includes(q)) ||
       (qNum && String(v.serial_num) === qNum);
     return matchCat && matchSearch;
   });
@@ -777,7 +914,7 @@ function renderAdminVideoCards(vids) {
   box.innerHTML = vids.map(v => `
     <div class="p-3.5 rounded-xl bg-black/40 border border-white/5 flex flex-wrap justify-between items-center gap-3 text-xs">
       <div class="flex items-center gap-3 min-w-0">
-        <img id="admThumb-${v.id}" src="${esc(v.thumbnail || 'https://via.placeholder.com/160x90')}" class="w-16 h-9 rounded-lg object-cover bg-white/5 border border-white/10 shrink-0"/>
+        <img id="admThumb-${v.id}" src="${esc(v.thumbnail || FALLBACK_THUMB)}" onerror="this.onerror=null;this.src=FALLBACK_THUMB;" class="w-16 h-9 rounded-lg object-cover bg-white/5 border border-white/10 shrink-0"/>
         <div class="space-y-0.5 min-w-0">
           <div class="truncate"><span class="text-cyan-400 font-bold">${v.serial_num ? `#${String(v.serial_num).padStart(2,'0')} ` : ''}</span><b>${esc(v.title)}</b></div>
           <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400">
@@ -819,7 +956,7 @@ async function openPartsModal(vidId) {
   try {
     const vid = await admApi(`/api/admin/video/${vidId}/details`);
     document.getElementById("partsModalTitle").innerText = `${vid.title} (${vid.parts.length} টি পার্ট)`;
-    
+
     if (!vid.parts.length) {
       listEl.innerHTML = `<p class="text-xs text-gray-400 py-4 text-center">কোনো পার্ট পাওয়া যায়নি।</p>`;
       return;
@@ -835,7 +972,7 @@ async function openPartsModal(vidId) {
       </div>
     `).join("");
   } catch (err) {
-    listEl.innerHTML = `<p class="text-xs text-rose-400 py-4 text-center">${err.message}</p>`;
+    listEl.innerHTML = `<p class="text-xs text-rose-400 py-4 text-center">${esc(err.message)}</p>`;
   }
 }
 
@@ -856,6 +993,7 @@ async function deleteSinglePart(vidId, partNum) {
 async function loadAll() {
   await refreshStatsOnly();
   await loadAdminChat();
+  await loadPlugins();
   const s = await admApi("/api/admin/settings");
   MAINT_MODE = Boolean(s.maintenance_mode);
   CHAT_ENABLED = s.chat_enabled !== false;
@@ -896,7 +1034,7 @@ async function loadAll() {
   document.getElementById("sAiName").value = s.ai_bot_name || "তানহা";
   document.getElementById("sAiStyle").value = s.ai_bot_style || "মিষ্টি, মজার ও হালকা রোমান্টিক";
   document.getElementById("sAiAvatar").value = s.ai_bot_avatar || "";
-  document.getElementById("aiAvatarPreview").src = s.ai_bot_avatar || "https://via.placeholder.com/80";
+  document.getElementById("aiAvatarPreview").src = s.ai_bot_avatar || FALLBACK_AVATAR;
   document.getElementById("sGroqKeys").value = (s.groq_api_keys || []).join("\n");
   document.getElementById("sShareEnable").value = s.share_unlock_enabled === false ? "false" : "true";
   document.getElementById("sChatSlow").value = s.chat_slow_seconds || 10;
@@ -976,7 +1114,7 @@ function uploadAdminNewThumb() {
       }
       canvas.width = w; canvas.height = h;
       canvas.getContext("2d").drawImage(img, 0, 0, w, h);
-      const b64 = canvas.toDataURL("image/jpeg", 0.92);
+      const b64 = canvas.toDataURL("image/jpeg", 0.86);
       try {
         const res = await admApi(`/api/admin/video/${vidId}/update-thumb`, "POST", { photo_base64: b64 });
         const preview = document.getElementById(`admThumb-${vidId}`);
