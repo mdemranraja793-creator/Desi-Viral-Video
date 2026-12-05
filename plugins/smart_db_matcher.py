@@ -14,8 +14,8 @@ from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
 PLUGIN_META = {
     "id": "smart_db_matcher",
     "name": "🗄️ Smart DB Auto-Matcher",
-    "version": "1.3",
-    "description": "ল্যাঙ্গুয়েজ ডিটেকশনসহ ডাটাবেস ম্যাচিং, শেষ ১টি ফরওয়ার্ডে চ্যানেল ইনডেক্স, লাইভ রিকোয়েস্ট লিস্ট ও ১-ক্লিক আপলোড।",
+    "version": "1.4",
+    "description": "TMDB পোস্টার ছবিসহ রিকোয়েস্ট অ্যালার্ট, ল্যাঙ্গুয়েজ ডিটেকশন, শেষ ১টি ফরওয়ার্ডে চ্যানেল ইনডেক্স ও ১-ক্লিক আপলোড।",
     "default_enabled": True,
     "ui_slot": "profile_tools",
     "config_schema": [
@@ -211,6 +211,22 @@ def _format_age_bn(dt: datetime) -> str:
         return f"{hrs} ঘ. আগে"
     return f"{hrs // 24} দিন আগে"
 
+async def _safe_update_msg(msg: types.Message, text: str, kb=None, long_text_new_msg: bool = False):
+    try:
+        if msg.photo:
+            if long_text_new_msg or len(text) > 950:
+                try:
+                    await msg.edit_reply_markup(reply_markup=None)
+                except Exception:
+                    pass
+                await msg.answer(text, parse_mode="HTML", reply_markup=kb)
+            else:
+                await msg.edit_caption(caption=text, parse_mode="HTML", reply_markup=kb)
+        else:
+            await msg.edit_text(text, parse_mode="HTML", reply_markup=kb)
+    except Exception:
+        await msg.answer(text, parse_mode="HTML", reply_markup=kb)
+
 def setup(ctx):
     main_ns = ctx.verify_telegram_init_data.__globals__
     db = ctx.users_col.database
@@ -238,6 +254,7 @@ def setup(ctx):
                 "id": str(d["_id"]),
                 "title": d.get("title", ""),
                 "name": d.get("name", "User"),
+                "poster_url": d.get("poster_url", ""),
                 "age": _format_age_bn(d.get("created_at")),
                 "matched": int(d.get("dbm_match_count", 0))
             })
@@ -576,7 +593,7 @@ def setup(ctx):
                 if keys:
                     ai_txt, _, _ = await call_groq(
                         keys,
-                        "Translate/correct this movie request into 1-3 short English movie title keywords only. Omit language words. No punctuation.",
+                        "Translate/correct this movie request into 1-3 short English movie title keywords only. Omit language words and year. No punctuation.",
                         [{"role": "user", "content": title}],
                         max_tokens=30,
                         temperature=0.1
@@ -587,7 +604,6 @@ def setup(ctx):
                         q = {**base_filter, "$and": and_conds}
                         matches = await index_col.find(q).sort([("quality_rank", 1), ("message_id", -1)]).limit(25).to_list(25)
 
-        # Prioritize requested language at top, then quality rank
         def _sort_key(m):
             lb, lt = _detect_language(m.get("file_name", ""), m.get("caption", ""))
             lang_prio = 1
@@ -692,7 +708,7 @@ def setup(ctx):
         await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
         await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_match_count": len(files_data)}})
         txt, kb = _build_verify_ui(match_doc)
-        await call.message.edit_text(txt, parse_mode="HTML", reply_markup=kb)
+        await _safe_update_msg(call.message, txt, kb, long_text_new_msg=True)
         await call.answer(f"✅ {len(files_data)}টি ফাইল পাওয়া গেছে!")
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_done:"))
@@ -702,7 +718,7 @@ def setup(ctx):
         req_id = call.data.split(":", 1)[1]
         if ObjectId.is_valid(req_id):
             await requests_col.delete_one({"_id": ObjectId(req_id)})
-        await call.message.edit_text("✅ রিকোয়েস্টটি লিস্ট থেকে ডান/রিমুভ করা হয়েছে।")
+        await _safe_update_msg(call.message, "✅ রিকোয়েস্টটি লিস্ট থেকে ডান/রিমুভ করা হয়েছে।")
         await call.answer()
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_open:"))
@@ -718,7 +734,7 @@ def setup(ctx):
             await call.answer("✅ এটি ইতিমধ্যেই আপলোড হয়ে গেছে!", show_alert=True)
             return
         txt, kb = _build_verify_ui(match_doc)
-        await call.message.edit_text(txt, parse_mode="HTML", reply_markup=kb)
+        await _safe_update_msg(call.message, txt, kb, long_text_new_msg=True)
         await call.answer()
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_tog:"))
@@ -739,7 +755,7 @@ def setup(ctx):
         match_doc["selected"] = sorted(sel)
         await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
         txt, kb = _build_verify_ui(match_doc)
-        await call.message.edit_text(txt, parse_mode="HTML", reply_markup=kb)
+        await _safe_update_msg(call.message, txt, kb, long_text_new_msg=True)
         await call.answer()
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_prev:"))
@@ -777,7 +793,7 @@ def setup(ctx):
             await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
         if ObjectId.is_valid(req_id):
             await requests_col.delete_one({"_id": ObjectId(req_id)})
-        await call.message.edit_text("🗑️ রিকোয়েস্টটি বাতিল ও রিমুভ করা হয়েছে।")
+        await _safe_update_msg(call.message, "🗑️ রিকোয়েস্টটি বাতিল ও রিমুভ করা হয়েছে।")
         await call.answer()
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_go:"))
@@ -802,7 +818,7 @@ def setup(ctx):
             await call.answer("❌ STORAGE_CHANNEL_ID সেট করা নেই!", show_alert=True)
             return
 
-        await call.message.edit_text("⏳ বাছাই করা ফাইলগুলো Storage Channel-এ কপি করা হচ্ছে...")
+        await _safe_update_msg(call.message, "⏳ বাছাই করা ফাইলগুলো Storage Channel-এ কপি করা হচ্ছে...")
         await call.answer()
 
         copied_parts = []
@@ -835,7 +851,7 @@ def setup(ctx):
                 print(f"[SmartDB Copy Error] {ex}")
 
         if not copied_parts:
-            await call.message.edit_text("❌ ফাইলগুলো কপি করা যায়নি! চ্যানেলে বটের পারমিশন চেক করুন।")
+            await call.message.answer("❌ ফাইলগুলো কপি করা যায়নি! চ্যানেলে বটের পারমিশন চেক করুন।")
             return
 
         lang_summary = sel_langs[0] if len(sel_langs) == 1 else (" / ".join(sel_langs[:2]) if sel_langs else "")
@@ -857,10 +873,11 @@ def setup(ctx):
             ]
         ])
         lang_txt = f"\n🗣️ শনাক্তকৃত ভাষা: <b>{html.escape(lang_summary)}</b>" if lang_summary else ""
-        await call.message.edit_text(
-            f"✅ <b>{len(copied_parts)}টি ফাইল</b> প্রস্তুত!{lang_txt}\n\nএটি কোন ধরনের কনটেন্ট?",
-            parse_mode="HTML", reply_markup=kb
-        )
+        msg_txt = f"✅ <b>{len(copied_parts)}টি ফাইল</b> প্রস্তুত!{lang_txt}\n\nএটি কোন ধরনের কনটেন্ট?"
+        if call.message.photo:
+            await call.message.answer(msg_txt, parse_mode="HTML", reply_markup=kb)
+        else:
+            await call.message.edit_text(msg_txt, parse_mode="HTML", reply_markup=kb)
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_type:"))
     async def cb_dbm_type(call: types.CallbackQuery, state: FSMContext):
@@ -1097,6 +1114,19 @@ def setup(ctx):
         await _publish_final_movie(message, state, title, edit_mode=False)
 
     # ---------------- BACKGROUND REQUEST WATCHER (EVERY 5s) ----------------
+    async def _send_admin_alert(poster_url: str, txt: str, kb: InlineKeyboardMarkup):
+        for aid in ctx.ADMIN_IDS:
+            try:
+                if poster_url:
+                    await ctx.bot.send_photo(aid, photo=poster_url, caption=txt[:1000], parse_mode="HTML", reply_markup=kb)
+                else:
+                    await ctx.bot.send_message(aid, text=txt, parse_mode="HTML", reply_markup=kb)
+            except Exception:
+                try:
+                    await ctx.bot.send_message(aid, text=txt, parse_mode="HTML", reply_markup=kb)
+                except Exception:
+                    pass
+
     async def _request_watcher_loop():
         await asyncio.sleep(5)
         while True:
@@ -1114,6 +1144,8 @@ def setup(ctx):
                         r_title = (req.get("title") or "").strip()
                         r_uid = req.get("user_id")
                         r_name = req.get("name", "User")
+                        poster_url = (req.get("poster_url") or "").strip()
+                        tmdb_rating = req.get("tmdb_rating") or 0
                         req_id = str(req["_id"])
                         await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_checked": True}})
 
@@ -1142,21 +1174,17 @@ def setup(ctx):
                             kb_a = InlineKeyboardMarkup(inline_keyboard=[[
                                 InlineKeyboardButton(text="✅ ডান / রিমুভ", callback_data=f"dbm_done:{req_id}")
                             ]])
-                            for aid in ctx.ADMIN_IDS:
-                                try:
-                                    await ctx.bot.send_message(
-                                        aid,
-                                        f"📩 <b>নতুন মুভি রিকোয়েস্ট:</b>\n"
-                                        f"👤 ইউজার: <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n"
-                                        f"🎬 খুঁজেছে: <b>{html.escape(r_title)}</b>\n\n"
-                                        f"💡 <i>মিনি অ্যাপে ({html.escape(already_live['title'])}) পাওয়া গেছে ও ইউজারকে লিংক পাঠানো হয়েছে।</i>",
-                                        parse_mode="HTML", reply_markup=kb_a
-                                    )
-                                except Exception:
-                                    pass
+                            txt_a = (
+                                f"📩 <b>নতুন মুভি রিকোয়েস্ট:</b>\n"
+                                f"👤 ইউজার: <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n"
+                                f"🎬 খুঁজেছে: <b>{html.escape(r_title)}</b>\n\n"
+                                f"💡 <i>মিনি অ্যাপে ({html.escape(already_live['title'])}) পাওয়া গেছে ও ইউজারকে লিংক পাঠানো হয়েছে।</i>"
+                            )
+                            await _send_admin_alert(poster_url, txt_a, kb_a)
                             continue
 
                         matches, req_lang = await _search_index_for_title(r_title, p_cfg, cfg)
+                        rate_line = f" • ⭐ {tmdb_rating}" if tmdb_rating else ""
                         if matches:
                             files_data = _serialize_matched_files(matches)
                             match_doc = {
@@ -1180,7 +1208,7 @@ def setup(ctx):
                             alert_txt = (
                                 f"📩 <b>নতুন মুভি রিকোয়েস্ট ম্যাচ পাওয়া গেছে!</b>\n\n"
                                 f"👤 ইউজার: <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n"
-                                f"🎬 খুঁজেছে: <b>{html.escape(r_title)}</b>\n"
+                                f"🎬 খুঁজেছে: <b>{html.escape(r_title)}</b>{rate_line}\n"
                                 f"📦 পাওয়া গেছে: <b>{len(files_data)}টি Video ফাইল</b>\n"
                                 f"🗣️ ভাষা: <b>{html.escape(langs_found or '❓ অজানা')}</b>\n\n"
                                 f"যাচাই করে ১ ক্লিকে পোস্ট করতে নিচের বাটনে চাপুন 👇"
@@ -1195,15 +1223,11 @@ def setup(ctx):
                             alert_txt = (
                                 f"📩 <b>নতুন মুভি রিকোয়েস্ট এসেছে!</b>\n\n"
                                 f"👤 ইউজার: <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n"
-                                f"🎬 চেয়েছে: <b>{html.escape(r_title)}</b>\n"
+                                f"🎬 চেয়েছে: <b>{html.escape(r_title)}</b>{rate_line}\n"
                                 f"⚠️ আপনার ডাটাবেস চ্যানেলের ইনডেক্সে এখনো কোনো ম্যাচ পাওয়া যায়নি।"
                             )
 
-                        for aid in ctx.ADMIN_IDS:
-                            try:
-                                await ctx.bot.send_message(aid, alert_txt, parse_mode="HTML", reply_markup=kb)
-                            except Exception:
-                                pass
+                        await _send_admin_alert(poster_url, alert_txt, kb)
             except Exception as e:
                 print(f"[SmartDB Watcher Error] {e}")
             await asyncio.sleep(5)
@@ -1232,8 +1256,9 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
           ? `<button id="dbmAdmClearAllBtn" class="w-full py-2 rounded-xl bg-rose-500/20 border border-rose-400/35 text-rose-300 text-xs font-bold">🧹 সব রিকোয়েস্ট ক্লিয়ার করুন</button>`
           : '';
         const rows = items.length ? items.map(r => `
-          <div class="p-2.5 rounded-xl bg-black/40 border border-white/10 flex items-center justify-between gap-2">
-            <div class="min-w-0">
+          <div class="p-2.5 rounded-xl bg-black/40 border border-white/10 flex items-center justify-between gap-2.5">
+            ${r.poster_url ? `<img src="${VVPlugin.esc(r.poster_url)}" class="w-9 h-12 rounded-lg object-cover shrink-0 border border-white/10"/>` : ''}
+            <div class="min-w-0 flex-1">
               <div class="text-xs font-bold text-white truncate">🎬 ${VVPlugin.esc(r.title)}</div>
               <div class="text-[10px] text-gray-400">👤 ${VVPlugin.esc(r.name)} • ${VVPlugin.esc(r.age)}${r.matched > 0 ? ` • <span class="text-emerald-400">📦 ${r.matched} টি ম্যাচ</span>` : ''}</div>
             </div>
