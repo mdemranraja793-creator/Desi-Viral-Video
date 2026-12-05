@@ -15,7 +15,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.base import BaseStorage, StorageKey
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, BufferedInputFile
-from aiogram.exceptions import TelegramForbiddenError
+from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter, TelegramBadRequest
 
 from db import (
     init_db, get_settings, users_col, videos_col,
@@ -140,6 +140,8 @@ CHAT_COOLDOWN = {}
 BOT_NOTICE_COOLDOWN = {}
 AD_SESSIONS = {}
 UPLOAD_LOCK = asyncio.Lock()
+UPLOAD_QUEUE = asyncio.Queue()
+UPLOAD_TRACKERS = {}
 AI_STATE = {"last_reply_ts": 0.0, "key_idx": 0, "lock": None, "last_error": ""}
 LOADED_PLUGINS = {}
 
@@ -1399,7 +1401,7 @@ async def handle_admin_support_reply(message: types.Message, state: FSMContext):
     except Exception as e:
         await message.reply(f"❌ পাঠানো যায়নি: {e}")
 
-# ---------------- ZERO-COMMAND ADMIN MOVIE/SERIES/VIDEO UPLOAD ----------------
+# ---------------- BULK QUEUE & FLOOD-SAFE ADMIN VIDEO UPLOAD ----------------
 def is_video_message(m: types.Message) -> bool:
     if m.video:
         return True
@@ -1407,96 +1409,195 @@ def is_video_message(m: types.Message) -> bool:
         return True
     return False
 
-@dp.message(is_video_message)
-async def handle_admin_video(message: types.Message, state: FSMContext):
-    if message.from_user.id not in ADMIN_IDS:
-        try: await message.delete()
-        except Exception: pass
+def get_upload_tracker(uid: int, chat_id: int, mode: str, target_vid_id: str = "") -> dict:
+    key = (uid, mode, target_vid_id or "")
+    tracker = UPLOAD_TRACKERS.get(key)
+    if tracker is None:
+        tracker = {
+            "key": key,
+            "uid": uid,
+            "chat_id": chat_id,
+            "mode": mode,
+            "target_vid_id": target_vid_id or "",
+            "status_msg_id": None,
+            "total": 0,
+            "done": 0,
+            "failed": 0,
+            "replaced_count": 0,
+            "last_action": "",
+            "last_added_ts": time.time(),
+            "last_edit_ts": 0.0,
+            "pace_delay": 1.6,
+            "pending_buffer": []
+        }
+        UPLOAD_TRACKERS[key] = tracker
+    return tracker
+
+async def safe_copy_to_storage(from_chat_id: int, message_id: int, tracker: dict):
+    last_err = None
+    for attempt in range(6):
+        try:
+            return await bot.copy_message(
+                chat_id=STORAGE_CHANNEL_ID,
+                from_chat_id=from_chat_id,
+                message_id=message_id
+            )
+        except TelegramRetryAfter as e:
+            wait_s = max(1.0, float(e.retry_after)) + 1.5
+            tracker["pace_delay"] = max(tracker.get("pace_delay", 1.6), 2.5)
+            await update_tracker_status(
+                tracker,
+                f"⏳ <b>Telegram লিমিটের কারণে {int(wait_s)} সেকেন্ড বিরতি নেওয়া হচ্ছে...</b>\n"
+                f"📦 অগ্রগতি: <b>{tracker['done']} / {tracker['total']}</b> টি সম্পন্ন"
+            )
+            await asyncio.sleep(wait_s)
+        except Exception as ex:
+            last_err = ex
+            if attempt >= 4:
+                raise
+            await asyncio.sleep(2.0)
+    if last_err:
+        raise last_err
+
+async def update_tracker_status(tracker: dict, text: str, reply_markup=None, final: bool = False):
+    chat_id = tracker["chat_id"]
+    msg_id = tracker.get("status_msg_id")
+
+    if msg_id is None:
+        for _ in range(4 if final else 1):
+            try:
+                sent = await bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=reply_markup)
+                tracker["status_msg_id"] = sent.message_id
+                tracker["last_edit_ts"] = time.time()
+                return
+            except TelegramRetryAfter as e:
+                if not final:
+                    return
+                await asyncio.sleep(max(1.0, float(e.retry_after)) + 1.5)
+            except Exception:
+                return
         return
 
-    media = message.video or message.document
+    for _ in range(4 if final else 1):
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=msg_id,
+                text=text,
+                parse_mode="HTML",
+                reply_markup=reply_markup
+            )
+            tracker["last_edit_ts"] = time.time()
+            return
+        except TelegramRetryAfter as e:
+            if not final:
+                return
+            await asyncio.sleep(max(1.0, float(e.retry_after)) + 1.5)
+        except TelegramBadRequest as e:
+            if "message is not modified" in str(e).lower():
+                tracker["last_edit_ts"] = time.time()
+                return
+            if final:
+                try:
+                    sent = await bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=reply_markup)
+                    tracker["status_msg_id"] = sent.message_id
+                    tracker["last_edit_ts"] = time.time()
+                except Exception:
+                    pass
+            return
+        except Exception:
+            if final:
+                try:
+                    sent = await bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=reply_markup)
+                    tracker["status_msg_id"] = sent.message_id
+                except Exception:
+                    pass
+            return
+
+async def save_copied_part_to_batch_db(tracker: dict, part_data: dict):
+    uid = tracker["uid"]
+    chat_id = tracker["chat_id"]
+    vid_id_str = tracker["target_vid_id"]
+    if not vid_id_str or not ObjectId.is_valid(vid_id_str):
+        return False
+
+    ctx = FSMContext(storage=dp.storage, key=StorageKey(bot_id=bot.id, chat_id=chat_id, user_id=uid))
+
     async with UPLOAD_LOCK:
-        copied = await bot.copy_message(chat_id=STORAGE_CHANNEL_ID, from_chat_id=message.chat.id, message_id=message.message_id)
-        f_size = round((media.file_size or 0) / (1024 * 1024), 2)
-        f_name = getattr(media, "file_name", "") or ""
-        w = getattr(media, "width", 0) or 0
-        h = getattr(media, "height", 0) or 0
-        q_label, q_rank = detect_video_quality(f_name, message.caption or "", w, h)
+        vid_id = ObjectId(vid_id_str)
+        vid = await videos_col.find_one({"_id": vid_id})
+        if not vid:
+            return False
 
-        part_data = {
-            "file_id": media.file_id,
-            "message_id": copied.message_id,
-            "file_size": f_size,
-            "duration": getattr(media, "duration", 0),
-            "quality": q_label,
-            "quality_rank": q_rank,
-            "file_name": f_name,
-            "caption": message.caption or ""
-        }
+        cur_state = await ctx.get_state()
+        data = await ctx.get_data() if cur_state == UploadState.batch_parts.state else {}
 
-        current_state = await state.get_state()
-        if current_state == UploadState.batch_parts.state:
-            data = await state.get_data()
-            vid_id_str = data.get("target_vid_id")
-            if not vid_id_str or not ObjectId.is_valid(vid_id_str):
-                await state.clear()
-            else:
-                vid_id = ObjectId(vid_id_str)
-                vid = await videos_col.find_one({"_id": vid_id})
-                if not vid:
-                    await state.clear()
-                else:
-                    ctype = vid.get("content_type", "video")
-                    parts = list(vid.get("parts", []))
-                    is_pub = vid.get("is_published", False) is not False
+        ctype = vid.get("content_type", "video")
+        parts = list(vid.get("parts", []))
+        is_pub = vid.get("is_published", False) is not False
 
-                    if ctype == "movie":
-                        parts, action_lbl, replaced = upsert_movie_part(parts, clean_part_for_db({**part_data, "part_num": 1, "title": ""}), sort_parts=(not is_pub))
-                        await videos_col.update_one({"_id": vid_id}, {"$set": {"parts": parts}})
-                        clear_feed_cache()
-                        kb = build_publish_keyboard(vid_id_str, is_published=is_pub, content_type="movie")
-                        summary = " • ".join(p["title"] for p in parts)
-                        note = "♻️ ডুপ্লিকেট কোয়ালিটি রিপ্লেস হয়েছে!" if replaced else "✅ যুক্ত হয়েছে!"
-                        await message.reply(
-                            f"{note}\n🎬 <b>{html.escape(action_lbl)}</b>\n\nবর্তমান কোয়ালিটি লিস্ট:\n<b>{html.escape(summary)}</b>",
-                            parse_mode="HTML", reply_markup=kb
-                        )
-                        return
+        if ctype == "movie":
+            parts, action_lbl, replaced = upsert_movie_part(
+                parts,
+                clean_part_for_db({**part_data, "part_num": 1, "title": ""}),
+                sort_parts=(not is_pub)
+            )
+            await videos_col.update_one({"_id": vid_id}, {"$set": {"parts": parts}})
+            clear_feed_cache()
+            tracker["last_action"] = action_lbl
+            if replaced:
+                tracker["replaced_count"] += 1
+            return True
 
-                    if ctype == "series":
-                        s_mode = data.get("series_mode") or vid.get("series_mode") or "episode"
-                        cur_season = int(data.get("cur_season") or 1)
-                        ep_cursor = int(data.get("ep_cursor") or (max((p.get("ep_num", p.get("part_num", 0)) for p in parts if p.get("season", 0) == cur_season and not p.get("is_season_complete")), default=0) + 1))
-                        parts, action_lbl, next_season, next_ep = append_series_part(parts, part_data, s_mode, cur_season, ep_cursor)
-                        if not is_pub:
-                            parts = sort_series_parts_order(parts)
-                        await videos_col.update_one({"_id": vid_id}, {"$set": {"parts": parts, "series_mode": s_mode}})
-                        await state.update_data(cur_season=next_season, ep_cursor=next_ep, series_mode=s_mode)
-                        clear_feed_cache()
-                        kb = build_publish_keyboard(vid_id_str, is_published=is_pub, content_type="series", series_mode=s_mode, cur_season=next_season)
-                        await message.reply(
-                            f"✅ <b>{html.escape(action_lbl)}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান অথবা নিচের বাটনে চাপুন 👇",
-                            parse_mode="HTML", reply_markup=kb
-                        )
-                        return
+        if ctype == "series":
+            s_mode = data.get("series_mode") or vid.get("series_mode") or "episode"
+            cur_season = int(data.get("cur_season") or max((p.get("season", 0) for p in parts), default=0) or 1)
+            default_ep = max((p.get("ep_num", p.get("part_num", 0)) for p in parts if p.get("season", 0) == cur_season and not p.get("is_season_complete")), default=0) + 1
+            ep_cursor = int(data.get("ep_cursor") or default_ep)
+            parts, action_lbl, next_season, next_ep = append_series_part(parts, part_data, s_mode, cur_season, ep_cursor)
+            if not is_pub:
+                parts = sort_series_parts_order(parts)
+            await videos_col.update_one({"_id": vid_id}, {"$set": {"parts": parts, "series_mode": s_mode}})
+            if cur_state == UploadState.batch_parts.state:
+                await ctx.update_data(cur_season=next_season, ep_cursor=next_ep, series_mode=s_mode)
+            clear_feed_cache()
+            tracker["last_action"] = action_lbl
+            return True
 
-                    next_num = max((p.get("part_num", 0) for p in parts), default=0) + 1
-                    clean_item = clean_part_for_db({
-                        **part_data,
-                        "part_num": next_num,
-                        "title": format_part_title(ctype, next_num, q_label, f_size)
-                    })
-                    await videos_col.update_one({"_id": vid_id}, {"$push": {"parts": clean_item}})
-                    clear_feed_cache()
-                    kb = build_publish_keyboard(vid_id_str, is_published=is_pub, content_type=ctype)
-                    await message.reply(
-                        f"✅ <b>{html.escape(clean_item['title'])}</b> যুক্ত হয়েছে! আরও ফাইল থাকলে পাঠান 👇",
-                        parse_mode="HTML", reply_markup=kb
-                    )
-                    return
+        next_num = max((p.get("part_num", 0) for p in parts), default=0) + 1
+        clean_item = clean_part_for_db({
+            **part_data,
+            "part_num": next_num,
+            "title": format_part_title(ctype, next_num, part_data.get("quality", ""), part_data.get("file_size", 0))
+        })
+        await videos_col.update_one({"_id": vid_id}, {"$push": {"parts": clean_item}})
+        clear_feed_cache()
+        tracker["last_action"] = clean_item["title"]
+        return True
 
-        await state.update_data(pending_parts=[part_data])
-        await state.set_state(UploadState.waiting_type)
+async def finalize_upload_tracker(tracker: dict):
+    uid = tracker["uid"]
+    chat_id = tracker["chat_id"]
+    mode = tracker["mode"]
+    ctx = FSMContext(storage=dp.storage, key=StorageKey(bot_id=bot.id, chat_id=chat_id, user_id=uid))
+
+    if mode == "pending":
+        new_items = list(tracker["pending_buffer"])
+        if not new_items:
+            if tracker["failed"] > 0:
+                await update_tracker_status(tracker, f"⚠️ {tracker['failed']}টি ফাইল স্টোরেজে কপি করা যায়নি। আবার চেষ্টা করুন।", final=True)
+            return
+
+        async with UPLOAD_LOCK:
+            cur_state = await ctx.get_state()
+            existing_pending = []
+            if cur_state == UploadState.waiting_type.state:
+                old_data = await ctx.get_data()
+                existing_pending = list(old_data.get("pending_parts") or [])
+            combined = existing_pending + new_items
+            await ctx.update_data(pending_parts=combined)
+            await ctx.set_state(UploadState.waiting_type)
+
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [
                 InlineKeyboardButton(text="🎬 নতুন মুভি (Movie)", callback_data="up_new_movie"),
@@ -1507,7 +1608,188 @@ async def handle_admin_video(message: types.Message, state: FSMContext):
                 InlineKeyboardButton(text="🟡 আগেরটিতে যোগ", callback_data="up_old_pg_0")
             ]
         ])
-        await message.reply("🎬 ফাইল পাওয়া গেছে! এটি কোন ধরনের কনটেন্ট?", reply_markup=kb)
+        fail_note = f"\n⚠️ ({tracker['failed']}টি ফাইল ব্যর্থ হয়েছে)" if tracker["failed"] > 0 else ""
+        count_txt = f"🎬 <b>{len(combined)}টি ফাইল পাওয়া গেছে!</b>" if len(combined) > 1 else "🎬 <b>ফাইল পাওয়া গেছে!</b>"
+        await update_tracker_status(
+            tracker,
+            f"{count_txt} এগুলো কোন ধরনের কনটেন্ট?{fail_note}",
+            reply_markup=kb,
+            final=True
+        )
+        return
+
+    vid_id_str = tracker["target_vid_id"]
+    vid = await videos_col.find_one({"_id": ObjectId(vid_id_str)}) if ObjectId.is_valid(vid_id_str) else None
+    if not vid:
+        await update_tracker_status(tracker, "⚠️ টার্গেট ভিডিও ডাটাবেসে পাওয়া যায়নি!", final=True)
+        return
+
+    cur_state = await ctx.get_state()
+    data = await ctx.get_data() if cur_state == UploadState.batch_parts.state else {}
+    ctype = vid.get("content_type", "video")
+    parts = list(vid.get("parts", []))
+    is_pub = vid.get("is_published", False) is not False
+    s_mode = data.get("series_mode") or vid.get("series_mode") or ""
+    cur_s = int(data.get("cur_season") or max((p.get("season", 0) for p in parts), default=0) or 1)
+    kb = build_publish_keyboard(vid_id_str, is_published=is_pub, content_type=ctype, series_mode=s_mode, cur_season=cur_s)
+
+    fail_note = f"\n⚠️ ব্যর্থ: {tracker['failed']}টি" if tracker["failed"] > 0 else ""
+    if ctype == "movie":
+        summary = " • ".join(p["title"] for p in parts)
+        note = "♻️ ডুপ্লিকেট কোয়ালিটি আপডেটসহ সম্পন্ন!" if tracker["replaced_count"] > 0 else "✅ যুক্ত হয়েছে!"
+        txt = (
+            f"{note}\n"
+            f"🎬 <b>মোট প্রসেসড:</b> {tracker['done']}টি ({html.escape(tracker['last_action'])}){fail_note}\n\n"
+            f"বর্তমান কোয়ালিটি লিস্ট:\n<b>{html.escape(summary)}</b>"
+        )
+    else:
+        if tracker["done"] == 1 and tracker["last_action"]:
+            head = f"✅ <b>{html.escape(tracker['last_action'])}</b> যুক্ত হয়েছে!"
+        else:
+            head = f"✅ একসাথে <b>{tracker['done']}টি</b> ফাইল যুক্ত হয়েছে! (সর্বশেষ: <b>{html.escape(tracker['last_action'])}</b>)"
+        txt = (
+            f"{head}{fail_note}\n"
+            f"📦 মোট ফাইল সংখ্যা: <b>{len(parts)}টি</b>\n\n"
+            f"আরও ফাইল থাকলে পাঠান অথবা নিচের বাটনে চাপুন 👇"
+        )
+    await update_tracker_status(tracker, txt, reply_markup=kb, final=True)
+
+async def upload_worker():
+    while True:
+        try:
+            first_job = await UPLOAD_QUEUE.get()
+            await asyncio.sleep(0.25)
+            batch = [first_job]
+            while not UPLOAD_QUEUE.empty() and len(batch) < 500:
+                batch.append(UPLOAD_QUEUE.get_nowait())
+            batch.sort(key=lambda j: (j["uid"], j["message_id"]))
+
+            for idx, job in enumerate(batch):
+                tracker = UPLOAD_TRACKERS.get(job["tracker_key"])
+                if not tracker:
+                    continue
+
+                if tracker["status_msg_id"] is None and (tracker["total"] > 1 or tracker["mode"] == "batch"):
+                    await update_tracker_status(
+                        tracker,
+                        f"⏳ <b>ফাইল প্রসেসিং শুরু হয়েছে...</b>\n"
+                        f"📦 অগ্রগতি: <b>0 / {tracker['total']}</b> টি"
+                    )
+
+                try:
+                    copied = await safe_copy_to_storage(job["chat_id"], job["message_id"], tracker)
+                    part_data = {**job["raw_part"], "message_id": copied.message_id}
+
+                    if tracker["mode"] == "batch":
+                        ok = await save_copied_part_to_batch_db(tracker, part_data)
+                        if ok:
+                            tracker["done"] += 1
+                        else:
+                            tracker["failed"] += 1
+                    else:
+                        tracker["pending_buffer"].append(part_data)
+                        tracker["done"] += 1
+                        tracker["last_action"] = f"{tracker['done']}টি ফাইল"
+                except Exception as ex:
+                    print(f"[UploadWorker Error] msg={job['message_id']}: {ex}")
+                    tracker["failed"] += 1
+
+                processed = tracker["done"] + tracker["failed"]
+                remaining = max(0, tracker["total"] - processed)
+
+                if remaining > 0 and (time.time() - tracker["last_edit_ts"] >= 3.5 or processed % 5 == 0):
+                    last_lbl = f"\n🎬 সর্বশেষ: <b>{html.escape(tracker['last_action'])}</b>" if tracker["last_action"] else ""
+                    await update_tracker_status(
+                        tracker,
+                        f"⏳ <b>ফাইল প্রসেসিং চলছে...</b>\n"
+                        f"📦 অগ্রগতি: <b>{processed} / {tracker['total']}</b> টি সম্পন্ন{last_lbl}"
+                    )
+
+                if remaining > 0 or not UPLOAD_QUEUE.empty():
+                    delay = tracker.get("pace_delay", 1.6) if tracker["total"] > 5 else 0.35
+                    await asyncio.sleep(delay)
+                    if tracker["total"] > 15 and processed % 20 == 0:
+                        await asyncio.sleep(2.5)
+
+            while UPLOAD_QUEUE.empty() and UPLOAD_TRACKERS:
+                now_ts = time.time()
+                ready_keys = []
+                need_wait = False
+                for tkey, trk in list(UPLOAD_TRACKERS.items()):
+                    if (trk["done"] + trk["failed"]) >= trk["total"]:
+                        quiet_needed = 0.8 if trk["mode"] == "pending" else 0.4
+                        if (now_ts - trk["last_added_ts"]) >= quiet_needed:
+                            ready_keys.append(tkey)
+                        else:
+                            need_wait = True
+                for tkey in ready_keys:
+                    trk = UPLOAD_TRACKERS.pop(tkey, None)
+                    if trk:
+                        try:
+                            await finalize_upload_tracker(trk)
+                        except Exception as ex:
+                            print(f"[FinalizeTracker Error]: {ex}")
+                if not UPLOAD_TRACKERS or (not need_wait and not ready_keys):
+                    break
+                await asyncio.sleep(0.4)
+        except Exception as e:
+            print(f"[UploadWorker Loop Error]: {e}")
+            await asyncio.sleep(1)
+
+@dp.message(is_video_message)
+async def handle_admin_video(message: types.Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        return
+
+    media = message.video or message.document
+    f_size = round((media.file_size or 0) / (1024 * 1024), 2)
+    f_name = getattr(media, "file_name", "") or ""
+    w = getattr(media, "width", 0) or 0
+    h = getattr(media, "height", 0) or 0
+    q_label, q_rank = detect_video_quality(f_name, message.caption or "", w, h)
+
+    raw_part = {
+        "file_id": media.file_id,
+        "file_size": f_size,
+        "duration": getattr(media, "duration", 0),
+        "quality": q_label,
+        "quality_rank": q_rank,
+        "file_name": f_name,
+        "caption": message.caption or ""
+    }
+
+    uid = message.from_user.id
+    chat_id = message.chat.id
+    current_state = await state.get_state()
+
+    mode = "pending"
+    target_vid_id = ""
+    if current_state == UploadState.batch_parts.state:
+        data = await state.get_data()
+        vid_id_str = data.get("target_vid_id", "")
+        if vid_id_str and ObjectId.is_valid(vid_id_str):
+            mode = "batch"
+            target_vid_id = vid_id_str
+        else:
+            await state.clear()
+    elif current_state not in (None, UploadState.waiting_type.state):
+        await state.clear()
+
+    tracker = get_upload_tracker(uid, chat_id, mode, target_vid_id)
+    tracker["total"] += 1
+    tracker["last_added_ts"] = time.time()
+
+    UPLOAD_QUEUE.put_nowait({
+        "tracker_key": tracker["key"],
+        "uid": uid,
+        "chat_id": chat_id,
+        "message_id": message.message_id,
+        "raw_part": raw_part
+    })
 
 @dp.callback_query(F.data.in_(["up_new_movie", "up_new_series", "up_new_video", "up_new"]))
 async def cb_up_new(call: types.CallbackQuery, state: FSMContext):
@@ -1679,9 +1961,11 @@ async def create_video_and_enter_batch(target_msg, state: FSMContext, start_num:
 
     kb = build_publish_keyboard(vid_id, is_published=False, content_type=ctype, series_mode=series_mode, cur_season=cur_s)
     parts_preview = " • ".join(p["title"] for p in final_parts[:5])
+    if len(final_parts) > 5:
+        parts_preview += f" ... (+আরও {len(final_parts) - 5}টি)"
     msg_txt = (
         f"✅ <b>#{next_serial:02d} {html.escape(doc['title'])}</b> সেভ হয়েছে!\n"
-        f"🎞️ <b>যুক্ত হয়েছে:</b> {html.escape(parts_preview)}\n\n"
+        f"🎞️ <b>যুক্ত হয়েছে ({len(final_parts)}টি):</b> {html.escape(parts_preview)}\n\n"
         f"আরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটন থেকে <b>এখনই পাবলিশ</b> অথবা <b>⏰ শিডিউল</b> করুন 👇"
     )
     if edit_mode:
@@ -2111,8 +2395,11 @@ async def cb_sel_vid(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(UploadState.batch_parts)
 
     kb = build_publish_keyboard(vid_id, is_published=is_pub, content_type=ctype, series_mode=s_mode, cur_season=cur_s)
+    preview_lbl = ", ".join(added_labels[:5])
+    if len(added_labels) > 5:
+        preview_lbl += f" ... (মোট {len(added_labels)}টি)"
     await call.message.edit_text(
-        f"✅ <b>{html.escape(vid['title'])}</b>-এ <b>{html.escape(', '.join(added_labels))}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটনে চাপুন:",
+        f"✅ <b>{html.escape(vid['title'])}</b>-এ <b>{html.escape(preview_lbl)}</b> যুক্ত হয়েছে!\nআরও ফাইল থাকলে পাঠান, শেষ হলে নিচের বাটনে চাপুন:",
         parse_mode="HTML", reply_markup=kb
     )
     await safe_call_answer(call)
@@ -2484,12 +2771,13 @@ async def lifespan(app: FastAPI):
             await asyncio.sleep(5)
         print(f"Bot polling lock acquired by PID {os.getpid()}")
         t_poll = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
+        t_upload = asyncio.create_task(upload_worker())
         t_clean = asyncio.create_task(auto_delete_worker())
         t_sched = asyncio.create_task(scheduled_publish_worker())
         t_repost = asyncio.create_task(auto_repost_worker())
         t_healer = asyncio.create_task(auto_thumb_healer_worker())
         t_ping = asyncio.create_task(keep_alive_worker())
-        tasks.extend([t_poll, t_clean, t_sched, t_repost, t_healer, t_ping])
+        tasks.extend([t_poll, t_upload, t_clean, t_sched, t_repost, t_healer, t_ping])
         await asyncio.gather(*tasks, return_exceptions=True)
 
     sup_task = asyncio.create_task(bot_supervisor())
@@ -3226,10 +3514,13 @@ async def api_chat_mute_user(target_uid: int, x_init_data: str = Header("")):
         raise HTTPException(403, "Unauthorized")
     if target_uid in ADMIN_IDS or target_uid <= 0:
         raise HTTPException(400, "অ্যাডমিনকে মিউট করা যাবে না!")
-    await users_col.update_one({"user_id": target_uid}, {"$set": {"chat_muted": True}})
-    await chat_col.delete_many({"user_id": target_uid})
-    clear_chat_cache()
-    return {"muted": True}
+    u = await users_col.find_one({"user_id": target_uid})
+    new_val = not bool(u and u.get("chat_muted"))
+    await users_col.update_one({"user_id": target_uid}, {"$set": {"chat_muted": new_val}})
+    if new_val:
+        await chat_col.delete_many({"user_id": target_uid})
+        clear_chat_cache()
+    return {"muted": new_val}
 
 @app.post("/api/chat/clear")
 async def api_chat_clear(request: Request):
