@@ -7,8 +7,8 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 PLUGIN_META = {
     "id": "tmdb_request",
     "name": "🎬 TMDB Visual Request",
-    "version": "1.0",
-    "description": "রিকোয়েস্ট বক্সে লিখলেই TMDB থেকে বড় পোস্টার, সাল ও রেটিংসহ সাজেশন দেখায় এবং পোস্টারে ক্লিক করলে কনফার্ম বাটন আসে।",
+    "version": "1.1",
+    "description": "কিবোর্ড-ফ্রেন্ডলি টপ-অ্যাংকরড পোস্টার স্লাইডার, গাইড নির্দেশনা ও পোস্টারে ট্যাপ করলে কনফার্ম বাটন।",
     "default_enabled": True,
     "ui_slot": "home_top",
     "config_schema": [
@@ -120,7 +120,6 @@ def setup(ctx):
 
         full_title = f"{raw_title} ({year})" if (year and year not in raw_title) else raw_title
 
-        # Check if smart_db_matcher plugin is active so we don't send duplicate admin messages
         dbm_active = False
         loaded = main_ns.get("LOADED_PLUGINS") or {}
         if "smart_db_matcher" in loaded:
@@ -143,7 +142,6 @@ def setup(ctx):
         res = await requests_col.insert_one(doc)
         req_id = str(res.inserted_id)
 
-        # If smart_db_matcher is not active, send TMDB poster alert directly from here
         if not dbm_active:
             type_lbl = "📺 Series" if media_type == "series" else "🎬 Movie"
             rate_txt = f" • ⭐ {rating}" if rating else ""
@@ -195,30 +193,60 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
       const inp = document.getElementById('reqTitleInput');
       if (!modal || !card || !inp || document.getElementById('tmdbSuggestWrap')) return;
 
-      card.classList.add('max-h-[86vh]', 'overflow-y-auto');
+      // Anchor modal to top so mobile keyboard never covers suggestions
+      modal.className = 'hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-start justify-center p-2.5 pt-2';
+      card.className = 'glass w-full max-w-sm rounded-3xl p-4 space-y-2.5 overflow-y-auto';
+
+      function syncModalViewportHeight() {
+        const vh = (window.visualViewport && window.visualViewport.height)
+          ? window.visualViewport.height
+          : window.innerHeight;
+        card.style.maxHeight = Math.max(240, Math.floor(vh - 16)) + 'px';
+      }
+      syncModalViewportHeight();
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', syncModalViewportHeight);
+      }
+      if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.onEvent) {
+        window.Telegram.WebApp.onEvent('viewportChanged', syncModalViewportHeight);
+      }
+
+      // Upgrade helper description with clear 2-step guide
+      const origDesc = card.querySelector('p');
+      if (origDesc) {
+        origDesc.id = 'tmdbReqGuide';
+        origDesc.className = 'p-2.5 rounded-2xl bg-cyan-500/10 border border-cyan-400/20 text-[11px] text-cyan-100 leading-relaxed';
+        origDesc.innerHTML = '💡 <b>কীভাবে রিকোয়েস্ট করবেন?</b><br>১) নিচে মুভির নাম লিখুন → ছবিসহ পোস্টার আসবে<br>২) সঠিক <b>পোস্টারে ট্যাপ</b> করে কনফার্ম বাটনে চাপুন! <span class="text-gray-300">(না পেলে নিচে সরাসরি নাম লিখেই পাঠান)</span>';
+      }
+
+      inp.placeholder = '🔍 মুভি বা সিরিজের নাম লিখুন (২ অক্ষর)...';
+      inp.className = 'w-full px-3.5 py-2.5 rounded-2xl bg-black/50 border border-white/15 text-sm focus:outline-none focus:border-cyan-400';
 
       const wrap = document.createElement('div');
       wrap.id = 'tmdbSuggestWrap';
-      wrap.className = 'hidden space-y-2.5';
+      wrap.className = 'hidden space-y-2';
       wrap.innerHTML = `
-        <div id="tmdbConfirmBar" class="hidden p-2.5 rounded-2xl bg-gradient-to-r from-cyan-500/20 to-purple-500/20 border border-cyan-400/40 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span id="tmdbGridTitle" class="text-[11px] font-bold text-cyan-300">🎬 পোস্টারে ট্যাপ করুন (ডানে সোয়াইপ করুন →)</span>
+          <button type="button" id="tmdbHideKbBtn" class="px-2 py-0.5 rounded-lg bg-white/10 text-[10px] font-bold text-gray-300 shrink-0">⌨️ কিবোর্ড নামান</button>
+        </div>
+        <div id="tmdbPosterGrid" class="flex gap-2.5 overflow-x-auto no-scrollbar snap-x pb-1"></div>
+        <div id="tmdbConfirmBar" class="hidden p-2.5 rounded-2xl bg-gradient-to-r from-emerald-500/20 via-cyan-500/15 to-purple-500/20 border border-emerald-400/45 space-y-2">
           <div class="flex items-center gap-2.5">
-            <img id="tmdbSelImg" class="w-11 h-16 rounded-lg object-cover shrink-0 border border-white/15"/>
+            <img id="tmdbSelImg" class="w-11 h-16 rounded-lg object-cover shrink-0 border border-white/20"/>
             <div class="min-w-0 flex-1">
+              <div class="text-[10px] text-emerald-300 font-bold">✅ সিলেক্ট করা হয়েছে:</div>
               <div id="tmdbSelTitle" class="text-xs font-extrabold text-white line-clamp-2"></div>
-              <div id="tmdbSelMeta" class="text-[10px] text-cyan-300 mt-0.5"></div>
+              <div id="tmdbSelMeta" class="text-[10px] text-cyan-200 mt-0.5"></div>
             </div>
           </div>
-          <button id="tmdbConfirmSendBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 text-black font-extrabold text-xs shadow-lg active:scale-[0.98] transition">
+          <button type="button" id="tmdbConfirmSendBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 text-black font-extrabold text-xs shadow-lg active:scale-[0.98] transition">
             ✅ হ্যাঁ, এই মুভিটি রিকোয়েস্ট করুন
           </button>
         </div>
-        <div id="tmdbGridTitle" class="text-[11px] font-bold text-cyan-300">🎬 সঠিক মুভি সিলেক্ট করতে পোস্টারে ট্যাপ করুন:</div>
-        <div id="tmdbPosterGrid" class="grid grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-0.5"></div>
       `;
       inp.insertAdjacentElement('afterend', wrap);
 
-      // Update manual button label slightly to make both options obvious
       const manualBtn = card.querySelector('button[onclick="submitRequest()"]');
       if (manualBtn) {
         manualBtn.innerText = '📝 অথবা সরাসরি নাম লিখে পাঠান';
@@ -229,9 +257,15 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
       let tmdbItems = [];
       let selectedItem = null;
 
+      function setCompactGuide(compact) {
+        const g = document.getElementById('tmdbReqGuide');
+        if (g) g.classList.toggle('hidden', Boolean(compact));
+      }
+
       function resetTmdbBox() {
         selectedItem = null;
         tmdbItems = [];
+        setCompactGuide(false);
         document.getElementById('tmdbSuggestWrap').classList.add('hidden');
         document.getElementById('tmdbConfirmBar').classList.add('hidden');
         document.getElementById('tmdbPosterGrid').innerHTML = '';
@@ -242,25 +276,36 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
         window.openRequestModal = function() {
           origOpenReq();
           resetTmdbBox();
+          setTimeout(syncModalViewportHeight, 50);
         };
       }
+
+      document.getElementById('tmdbHideKbBtn').onclick = () => {
+        inp.blur();
+        setTimeout(syncModalViewportHeight, 120);
+      };
 
       function selectTmdbItem(idx) {
         selectedItem = tmdbItems[idx];
         if (!selectedItem) return;
 
+        // Close mobile keyboard immediately so user sees the full confirmation button clearly
+        inp.blur();
+        setTimeout(syncModalViewportHeight, 150);
+
         document.querySelectorAll('[data-tmdb-idx]').forEach(el => {
           const isMe = Number(el.getAttribute('data-tmdb-idx')) === idx;
           el.className = isMe
-            ? 'rounded-2xl overflow-hidden bg-black/50 border-2 border-cyan-400 ring-2 ring-cyan-400/40 text-left transition scale-[0.98]'
-            : 'rounded-2xl overflow-hidden bg-black/40 border border-white/10 text-left opacity-75 transition';
+            ? 'w-[106px] shrink-0 snap-start rounded-2xl overflow-hidden bg-black/60 border-2 border-emerald-400 ring-2 ring-emerald-400/40 text-left transition scale-[0.98]'
+            : 'w-[106px] shrink-0 snap-start rounded-2xl overflow-hidden bg-black/40 border border-white/10 text-left opacity-65 transition';
         });
 
         document.getElementById('tmdbSelImg').src = selectedItem.poster_url;
         document.getElementById('tmdbSelTitle').innerText = selectedItem.title + (selectedItem.year ? ` (${selectedItem.year})` : '');
         document.getElementById('tmdbSelMeta').innerText = `${selectedItem.type_label}${selectedItem.rating ? ' • ⭐ ' + selectedItem.rating : ''}`;
-        document.getElementById('tmdbConfirmBar').classList.remove('hidden');
-        card.scrollTo({ top: 0, behavior: 'smooth' });
+        const bar = document.getElementById('tmdbConfirmBar');
+        bar.classList.remove('hidden');
+        setTimeout(() => bar.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 180);
       }
 
       document.getElementById('tmdbConfirmSendBtn').onclick = async () => {
@@ -287,6 +332,18 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
         btn.innerText = '✅ হ্যাঁ, এই মুভিটি রিকোয়েস্ট করুন';
       };
 
+      inp.addEventListener('focus', () => {
+        setTimeout(syncModalViewportHeight, 180);
+      });
+
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          inp.blur();
+          setTimeout(syncModalViewportHeight, 120);
+        }
+      });
+
       inp.addEventListener('input', () => {
         const q = inp.value.trim();
         selectedItem = null;
@@ -303,19 +360,21 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
             tmdbItems = res.items || [];
             const grid = document.getElementById('tmdbPosterGrid');
             if (!tmdbItems.length) {
+              setCompactGuide(false);
               document.getElementById('tmdbSuggestWrap').classList.add('hidden');
               return;
             }
+            setCompactGuide(true);
             grid.innerHTML = tmdbItems.map((m, i) => `
-              <button type="button" data-tmdb-idx="${i}" class="rounded-2xl overflow-hidden bg-black/40 border border-white/10 text-left transition active:scale-95">
+              <button type="button" data-tmdb-idx="${i}" class="w-[106px] shrink-0 snap-start rounded-2xl overflow-hidden bg-black/45 border border-white/10 text-left transition active:scale-95">
                 <div class="relative">
-                  <img src="${VVPlugin.esc(m.poster_url)}" class="w-full aspect-[2/3] object-cover bg-white/5" />
-                  <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/80 text-[9px] font-bold text-cyan-300">${VVPlugin.esc(m.type_label)}</span>
-                  ${m.rating ? `<span class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/80 text-[9px] font-bold text-amber-300">⭐ ${m.rating}</span>` : ''}
+                  <img src="${VVPlugin.esc(m.poster_url)}" class="w-full h-[146px] object-cover bg-white/5" />
+                  <span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/80 text-[9px] font-bold text-cyan-300">${VVPlugin.esc(m.type_label)}</span>
+                  ${m.rating ? `<span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 text-[9px] font-bold text-amber-300">⭐ ${m.rating}</span>` : ''}
                 </div>
-                <div class="p-2">
-                  <div class="text-[11px] font-bold text-white line-clamp-2 leading-tight">${VVPlugin.esc(m.title)}</div>
-                  ${m.year ? `<div class="text-[10px] text-gray-400 mt-0.5">${VVPlugin.esc(m.year)}</div>` : ''}
+                <div class="p-1.5">
+                  <div class="text-[11px] font-bold text-white line-clamp-1 leading-tight">${VVPlugin.esc(m.title)}</div>
+                  ${m.year ? `<div class="text-[9px] text-gray-400 mt-0.5">${VVPlugin.esc(m.year)}</div>` : ''}
                 </div>
               </button>
             `).join('');
@@ -323,8 +382,9 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
               btn.onclick = () => selectTmdbItem(Number(btn.getAttribute('data-tmdb-idx')));
             });
             document.getElementById('tmdbSuggestWrap').classList.remove('hidden');
+            syncModalViewportHeight();
           } catch {}
-        }, 400);
+        }, 380);
       });
     })();
     """
