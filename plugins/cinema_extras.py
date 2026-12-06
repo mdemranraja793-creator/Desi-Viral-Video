@@ -8,8 +8,8 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 PLUGIN_META = {
     "id": "cinema_extras",
     "name": "🎬 Cinema Extras & AI Tools",
-    "version": "1.0",
-    "description": "১) 🗓️ Upcoming Movies + 🔔 Release Alert, ২) 📤 ফরওয়ার্ডেবল সিনেমা ইনভাইট কার্ড, ৩) 🤖 দৈনন্দিন স্মার্ট AI টুলস।",
+    "version": "1.1",
+    "description": "১) 🗓️ বাংলা/হিন্দি/সাউথ/হলিউড Upcoming বড় পোস্টার ক্যালেন্ডার + 🔔 Release Alert, ২) 📤 শেয়ার কার্ড, ৩) 🤖 AI টুলস।",
     "default_enabled": True,
     "ui_slot": "profile_tools",
     "config_schema": [
@@ -26,6 +26,18 @@ BD_TZ = timezone(timedelta(hours=6))
 _UPCOMING_CACHE = {"items": [], "exp": 0.0}
 _CARD_COOLDOWN = {}
 
+LANG_LABELS = {
+    "bn": "🇧🇩 বাংলা",
+    "hi": "🇮🇳 Hindi",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "ml": "Malayalam",
+    "kn": "Kannada",
+    "en": "🇺🇸 English",
+    "ko": "🇰🇷 Korean",
+    "ja": "🇯🇵 Japanese"
+}
+
 def _bd_today_str() -> str:
     return datetime.now(BD_TZ).strftime("%Y-%m-%d")
 
@@ -39,52 +51,110 @@ async def _fetch_upcoming_tmdb(api_key: str) -> list:
         return []
 
     headers = {"Accept": "application/json"}
-    base_params = {"language": "en-US", "page": 1}
+    auth_params = {}
     if len(key) > 45 and "." in key:
         headers["Authorization"] = f"Bearer {key}"
     else:
-        base_params["api_key"] = key
+        auth_params["api_key"] = key
 
-    today_iso = datetime.now(BD_TZ).strftime("%Y-%m-%d")
+    today_dt = datetime.now(BD_TZ)
+    today_iso = today_dt.strftime("%Y-%m-%d")
+    next_6m_iso = (today_dt + timedelta(days=200)).strftime("%Y-%m-%d")
+    next_12m_iso = (today_dt + timedelta(days=365)).strftime("%Y-%m-%d")
+
     items = []
     seen_ids = set()
 
+    def _collect(results: list, max_take: int, group_hint: str = ""):
+        taken = 0
+        for r in results:
+            tid = r.get("id")
+            if not tid or tid in seen_ids:
+                continue
+            title = (r.get("title") or "").strip()
+            p_path = r.get("poster_path") or ""
+            rel = r.get("release_date") or ""
+            if not title or not p_path or (rel and rel < today_iso):
+                continue
+            orig_lang = (r.get("original_language") or "en").lower()
+            if orig_lang == "bn":
+                grp = "bn"
+            elif orig_lang in ("hi", "ta", "te", "ml", "kn", "pa", "mr"):
+                grp = "in"
+            else:
+                grp = group_hint or "other"
+
+            seen_ids.add(tid)
+            items.append({
+                "tmdb_id": tid,
+                "title": title[:100],
+                "release_date": rel or "Coming Soon",
+                "lang_code": orig_lang,
+                "lang_label": LANG_LABELS.get(orig_lang, orig_lang.upper()),
+                "group": grp,
+                "poster_url": f"https://image.tmdb.org/t/p/w500{p_path}"
+            })
+            taken += 1
+            if taken >= max_take:
+                break
+
     try:
-        async with httpx.AsyncClient(timeout=9.0) as client:
-            reqs = [
-                client.get("https://api.themoviedb.org/3/movie/upcoming", headers=headers, params={**base_params, "region": "IN"}),
-                client.get("https://api.themoviedb.org/3/movie/upcoming", headers=headers, params=base_params)
-            ]
-            responses = await asyncio.gather(*reqs, return_exceptions=True)
-            for resp in responses:
-                if isinstance(resp, Exception) or resp.status_code != 200:
-                    continue
-                for r in (resp.json() or {}).get("results") or []:
-                    tid = r.get("id")
-                    if not tid or tid in seen_ids:
-                        continue
-                    title = (r.get("title") or "").strip()
-                    p_path = r.get("poster_path") or ""
-                    rel = r.get("release_date") or ""
-                    if not title or not p_path or (rel and rel < today_iso):
-                        continue
-                    seen_ids.add(tid)
-                    items.append({
-                        "tmdb_id": tid,
-                        "title": title[:100],
-                        "release_date": rel or "Coming Soon",
-                        "lang": (r.get("original_language") or "").upper(),
-                        "poster_url": f"https://image.tmdb.org/t/p/w342{p_path}"
-                    })
-                    if len(items) >= 20:
-                        break
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            # 1) Bengali upcoming (Dhallywood + Tollywood, next 12 months)
+            p_bn = {
+                **auth_params,
+                "with_original_language": "bn",
+                "primary_release_date.gte": today_iso,
+                "primary_release_date.lte": next_12m_iso,
+                "sort_by": "popularity.desc",
+                "include_adult": "false",
+                "page": 1
+            }
+            # 2) Hindi + South Indian upcoming (next 6 months)
+            p_in = {
+                **auth_params,
+                "with_original_language": "hi|ta|te|ml|kn",
+                "primary_release_date.gte": today_iso,
+                "primary_release_date.lte": next_6m_iso,
+                "sort_by": "popularity.desc",
+                "include_adult": "false",
+                "page": 1
+            }
+            # 3) Global / Hollywood upcoming (next 6 months)
+            p_gl = {
+                **auth_params,
+                "primary_release_date.gte": today_iso,
+                "primary_release_date.lte": next_6m_iso,
+                "sort_by": "popularity.desc",
+                "include_adult": "false",
+                "page": 1
+            }
+            # 4) Official TMDB upcoming (India region)
+            p_up = {**auth_params, "language": "en-US", "region": "IN", "page": 1}
+
+            resps = await asyncio.gather(
+                client.get("https://api.themoviedb.org/3/discover/movie", headers=headers, params=p_bn),
+                client.get("https://api.themoviedb.org/3/discover/movie", headers=headers, params=p_in),
+                client.get("https://api.themoviedb.org/3/discover/movie", headers=headers, params=p_gl),
+                client.get("https://api.themoviedb.org/3/movie/upcoming", headers=headers, params=p_up),
+                return_exceptions=True
+            )
+
+            if not isinstance(resps[0], Exception) and resps[0].status_code == 200:
+                _collect((resps[0].json() or {}).get("results") or [], 12, "bn")
+            if not isinstance(resps[1], Exception) and resps[1].status_code == 200:
+                _collect((resps[1].json() or {}).get("results") or [], 14, "in")
+            if not isinstance(resps[3], Exception) and resps[3].status_code == 200:
+                _collect((resps[3].json() or {}).get("results") or [], 10, "other")
+            if not isinstance(resps[2], Exception) and resps[2].status_code == 200:
+                _collect((resps[2].json() or {}).get("results") or [], 12, "other")
     except Exception as ex:
         print(f"[Upcoming TMDB Error] {ex}")
         return _UPCOMING_CACHE["items"]
 
     items.sort(key=lambda x: x["release_date"])
     if items:
-        _UPCOMING_CACHE["items"] = items[:18]
+        _UPCOMING_CACHE["items"] = items[:36]
         _UPCOMING_CACHE["exp"] = now + 21600
     return _UPCOMING_CACHE["items"]
 
@@ -365,7 +435,7 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
             <span class="text-2xl">🗓️</span>
             <div>
               <div class="text-xs font-extrabold text-cyan-300">আসন্ন মুভি ক্যালেন্ডার (Upcoming)</div>
-              <div class="text-[10px] text-gray-300">রিলিজ ডেট দেখুন ও 🔔 Release Alert সেট করুন</div>
+              <div class="text-[10px] text-gray-300">বাংলা, হিন্দি ও হলিউডের রিলিজ ডেট + 🔔 Alert</div>
             </div>
           </div>
           <span class="px-3 py-1 rounded-xl bg-cyan-400 text-black text-[11px] font-extrabold shrink-0">দেখুন</span>
@@ -432,57 +502,82 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
         }}
       }}
 
-      // 2) Upcoming Movies Calendar + Release Alert
+      // 2) Upcoming Movies Calendar (Big 2-Col Posters + Language Filter)
       async function openUpcomingModal() {{
         VVPlugin.openModal("🗓️ আসন্ন মুভি ক্যালেন্ডার", '<p class="text-xs text-gray-400 text-center py-8">TMDB থেকে লোড হচ্ছে...</p>');
         try {{
           const res = await VVPlugin.api("/api/p/cinema_extras/upcoming");
-          const items = res.items || [];
+          const allItems = res.items || [];
           const body = document.getElementById("pluginModalBody");
           if (!body) return;
-          if (!items.length) {{
+          if (!allItems.length) {{
             body.innerHTML = '<p class="text-xs text-gray-400 text-center py-6">কোনো আসন্ন মুভি পাওয়া যায়নি।</p>';
             return;
           }}
-          body.innerHTML = `
-            <div class="text-[11px] text-cyan-200 bg-cyan-500/10 border border-cyan-400/20 p-2 rounded-xl">
-              🔔 পছন্দের মুভিতে <b>Alert</b> অন করে রাখলে, অ্যাপে আসা মাত্রই বট আপনাকে জানিয়ে দেবে!
-            </div>
-            <div class="space-y-2.5 max-h-[60vh] overflow-y-auto pr-0.5">
-              ${{items.map((m, i) => `
-                <div class="p-2.5 rounded-2xl bg-black/45 border border-white/10 flex items-center gap-2.5">
-                  <img src="${{VVPlugin.esc(m.poster_url)}}" class="w-11 h-16 rounded-lg object-cover shrink-0 border border-white/10"/>
-                  <div class="min-w-0 flex-1">
-                    <div class="text-xs font-extrabold text-white line-clamp-2">${{VVPlugin.esc(m.title)}}</div>
-                    <div class="text-[10px] text-amber-300 mt-0.5">📅 ${{VVPlugin.esc(m.release_date)}} • ${{VVPlugin.esc(m.lang)}}</div>
+
+          let curGrp = "all";
+          function renderGrid() {{
+            const filtered = curGrp === "all" ? allItems : allItems.filter(x => x.group === curGrp);
+            const tabs = [
+              {{ id: "all", lbl: `সব (${{allItems.length}})` }},
+              {{ id: "bn", lbl: "🇧🇩 বাংলা" }},
+              {{ id: "in", lbl: "🇮🇳 হিন্দি/সাউথ" }},
+              {{ id: "other", lbl: "🌐 ইংরেজি/অন্য" }}
+            ].map(t => `<button data-ce-tab="${{t.id}}" class="px-3 py-1.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap transition ${{curGrp === t.id ? 'bg-gradient-to-r from-cyan-400 to-blue-500 text-black' : 'bg-white/10 text-gray-200'}}">${{t.lbl}}</button>`).join("");
+
+            const cardsHtml = filtered.length ? filtered.map(m => {{
+              const origIdx = allItems.indexOf(m);
+              return `
+                <div class="rounded-2xl overflow-hidden bg-black/50 border border-white/15 flex flex-col justify-between">
+                  <div class="relative">
+                    <img src="${{VVPlugin.esc(m.poster_url)}}" class="w-full aspect-[2/3] object-cover bg-white/5" />
+                    <span class="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-lg bg-black/85 border border-white/15 text-[10px] font-bold text-white">${{VVPlugin.esc(m.lang_label || m.lang_code)}}</span>
+                    <span class="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-lg bg-black/85 text-[10px] font-extrabold text-amber-300">📅 ${{VVPlugin.esc(m.release_date)}}</span>
                   </div>
-                  <button data-ce-al="${{i}}" class="px-2.5 py-1.5 rounded-xl text-[10px] font-extrabold shrink-0 ${{m.subscribed ? 'bg-emerald-500/25 border border-emerald-400/50 text-emerald-300' : 'bg-white/10 border border-white/15 text-gray-200'}}">
-                    ${{m.subscribed ? '🔔 অন আছে' : '🔕 Alert'}}
-                  </button>
+                  <div class="p-2 space-y-2">
+                    <div class="text-xs font-extrabold text-white line-clamp-2 leading-snug min-h-[32px]">${{VVPlugin.esc(m.title)}}</div>
+                    <button data-ce-al="${{origIdx}}" class="w-full py-1.5 rounded-xl text-[11px] font-extrabold transition active:scale-95 ${{m.subscribed ? 'bg-emerald-500/25 border border-emerald-400/50 text-emerald-300' : 'bg-cyan-400 text-black'}}">
+                      ${{m.subscribed ? '🔔 অ্যালার্ট অন' : '🔔 Alert দিন'}}
+                    </button>
+                  </div>
                 </div>
-              `).join('')}}
-            </div>
-          `;
-          body.querySelectorAll("[data-ce-al]").forEach(btn => {{
-            btn.onclick = async () => {{
-              const m = items[Number(btn.getAttribute("data-ce-al"))];
-              btn.disabled = true;
-              try {{
-                const r = await VVPlugin.api("/api/p/cinema_extras/upcoming/alert", "POST", {{
-                  initData: window.Telegram.WebApp.initData,
-                  tmdb_id: m.tmdb_id, title: m.title, release_date: m.release_date, poster_url: m.poster_url
-                }});
-                m.subscribed = r.subscribed;
-                btn.className = "px-2.5 py-1.5 rounded-xl text-[10px] font-extrabold shrink-0 " +
-                  (r.subscribed ? "bg-emerald-500/25 border border-emerald-400/50 text-emerald-300" : "bg-white/10 border border-white/15 text-gray-200");
-                btn.innerText = r.subscribed ? "🔔 অন আছে" : "🔕 Alert";
-                VVPlugin.showToast(r.subscribed ? "🔔 অ্যালার্ট সেট হয়েছে! আপলোড হলেই বট জানাবে।" : "অ্যালার্ট বন্ধ করা হয়েছে।", "info");
-              }} catch (e) {{
-                VVPlugin.showToast(e.message, "error");
-              }}
-              btn.disabled = false;
-            }};
-          }});
+              `;
+            }}).join('') : '<p class="col-span-2 text-xs text-gray-400 text-center py-6">এই ক্যাটাগরিতে এখনো কোনো আসন্ন মুভি নেই।</p>';
+
+            body.innerHTML = `
+              <div class="text-[11px] text-cyan-200 bg-cyan-500/10 border border-cyan-400/20 p-2 rounded-xl">
+                🔔 পছন্দের মুভিতে <b>Alert</b> অন রাখলে, অ্যাপে আসা মাত্রই বট আপনাকে জানিয়ে দেবে!
+              </div>
+              <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">${{tabs}}</div>
+              <div class="grid grid-cols-2 gap-3 max-h-[58vh] overflow-y-auto pr-0.5">${{cardsHtml}}</div>
+            `;
+
+            body.querySelectorAll("[data-ce-tab]").forEach(tb => {{
+              tb.onclick = () => {{ curGrp = tb.getAttribute("data-ce-tab"); renderGrid(); }};
+            }});
+
+            body.querySelectorAll("[data-ce-al]").forEach(btn => {{
+              btn.onclick = async () => {{
+                const m = allItems[Number(btn.getAttribute("data-ce-al"))];
+                btn.disabled = true;
+                try {{
+                  const r = await VVPlugin.api("/api/p/cinema_extras/upcoming/alert", "POST", {{
+                    initData: window.Telegram.WebApp.initData,
+                    tmdb_id: m.tmdb_id, title: m.title, release_date: m.release_date, poster_url: m.poster_url
+                  }});
+                  m.subscribed = r.subscribed;
+                  btn.className = "w-full py-1.5 rounded-xl text-[11px] font-extrabold transition active:scale-95 " +
+                    (r.subscribed ? "bg-emerald-500/25 border border-emerald-400/50 text-emerald-300" : "bg-cyan-400 text-black");
+                  btn.innerText = r.subscribed ? "🔔 অ্যালার্ট অন" : "🔔 Alert দিন";
+                  VVPlugin.showToast(r.subscribed ? "🔔 অ্যালার্ট সেট হয়েছে! আপলোড হলেই বট জানাবে।" : "অ্যালার্ট বন্ধ করা হয়েছে।", "info");
+                }} catch (e) {{
+                  VVPlugin.showToast(e.message, "error");
+                }}
+                btn.disabled = false;
+              }};
+            }});
+          }}
+          renderGrid();
         }} catch (e) {{
           VVPlugin.showToast(e.message, "error");
         }}
@@ -497,7 +592,7 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
           if (homeSlot) {{
             const hBtn = document.createElement("button");
             hBtn.className = "w-full p-2.5 rounded-2xl bg-gradient-to-r from-cyan-500/15 to-blue-500/15 border border-cyan-400/30 flex items-center justify-between text-xs font-bold text-cyan-200 active:scale-[0.98] transition";
-            hBtn.innerHTML = '<span>🗓️ আসন্ন নতুন মুভি ক্যালেন্ডার (Upcoming)</span><span class="px-2.5 py-0.5 rounded-lg bg-cyan-400 text-black text-[10px] font-extrabold">🔔 Alert</span>';
+            hBtn.innerHTML = '<span>🗓️ আসন্ন নতুন মুভি ক্যালেন্ডার (বাংলা/হিন্দি/সব)</span><span class="px-2.5 py-0.5 rounded-lg bg-cyan-400 text-black text-[10px] font-extrabold">🔔 Alert</span>';
             hBtn.onclick = openUpcomingModal;
             homeSlot.appendChild(hBtn);
             homeSlot.classList.remove("hidden");
