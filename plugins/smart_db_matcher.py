@@ -9,13 +9,13 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
+from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError
 
 PLUGIN_META = {
     "id": "smart_db_matcher",
     "name": "🗄️ Smart DB Auto-Matcher",
-    "version": "1.4",
-    "description": "TMDB পোস্টার ছবিসহ রিকোয়েস্ট অ্যালার্ট, ল্যাঙ্গুয়েজ ডিটেকশন, শেষ ১টি ফরওয়ার্ডে চ্যানেল ইনডেক্স ও ১-ক্লিক আপলোড।",
+    "version": "1.5",
+    "description": "TMDB পোস্টারসহ রিকোয়েস্ট অ্যালার্ট, ১-ট্যাপ কুইক রিপ্লাই + কাস্টম রিপ্লাই, ল্যাঙ্গুয়েজ ডিটেকশন ও ১-ক্লিক আপলোড।",
     "default_enabled": True,
     "ui_slot": "profile_tools",
     "config_schema": [
@@ -29,6 +29,7 @@ PLUGIN_META = {
 class DbMatcherState(StatesGroup):
     waiting_thumb = State()
     waiting_title = State()
+    waiting_admin_reply = State()
 
 WAITING_ADDDB_ADMINS = set()
 SCAN_CONTROL = {"stop": False, "task": None}
@@ -573,6 +574,148 @@ def setup(ctx):
         )
         await call.answer()
 
+    # ---------------- ADMIN QUICK REPLY & CUSTOM REPLY HANDLERS ----------------
+    async def _get_req_meta(req_id: str) -> dict:
+        meta = await ctx.get_data("smart_db_matcher", f"reqmeta_{req_id}")
+        if isinstance(meta, dict) and meta.get("user_id"):
+            return meta
+        if ObjectId.is_valid(req_id):
+            doc = await requests_col.find_one({"_id": ObjectId(req_id)})
+            if doc:
+                return {"user_id": doc.get("user_id"), "name": doc.get("name", "User"), "title": doc.get("title", "")}
+        return {}
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_rep:"))
+    async def cb_dbm_reply_menu(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        req_id = call.data.split(":", 1)[1]
+        meta = await _get_req_meta(req_id)
+        if not meta or not meta.get("user_id"):
+            await call.answer("⚠️ এই রিকোয়েস্টের ইউজার তথ্য পাওয়া যায়নি!", show_alert=True)
+            return
+
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🎬 এখনো OTT/HD রিলিজ হয়নি", callback_data=f"dbm_qr:unreleased:{req_id}")],
+            [InlineKeyboardButton(text="⏳ শীঘ্রই আপলোড করা হবে", callback_data=f"dbm_qr:soon:{req_id}")],
+            [InlineKeyboardButton(text="❌ পাওয়া যায়নি / সঠিক নাম দিন", callback_data=f"dbm_qr:notfound:{req_id}")],
+            [InlineKeyboardButton(text="✏️ নিজে লিখে উত্তর দিন (Text/Photo)", callback_data=f"dbm_qr:custom:{req_id}")],
+            [InlineKeyboardButton(text="❌ বন্ধ করুন", callback_data=f"dbm_qr:close:{req_id}")]
+        ])
+        await call.message.answer(
+            f"💬 <b>ইউজারকে উত্তর দিন:</b>\n"
+            f"👤 ইউজার: <b>{html.escape(str(meta.get('name', 'User')))}</b> (<code>{meta['user_id']}</code>)\n"
+            f"🎬 রিকোয়েস্ট: <b>{html.escape(str(meta.get('title', '')))}</b>\n\n"
+            f"নিচ থেকে ১-ক্লিকে রেডি উত্তর পাঠান অথবা নিজে লিখে দিন 👇",
+            parse_mode="HTML", reply_markup=kb
+        )
+        await call.answer()
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_qr:"))
+    async def cb_dbm_quick_reply(call: types.CallbackQuery, state: FSMContext):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        _, mode, req_id = call.data.split(":", 2)
+        if mode == "close":
+            try:
+                await call.message.delete()
+            except Exception:
+                await call.message.edit_text("❌ বন্ধ করা হয়েছে।")
+            await call.answer()
+            return
+
+        meta = await _get_req_meta(req_id)
+        target_uid = meta.get("user_id")
+        req_title = str(meta.get("title") or "মুভিটি")
+        if not target_uid:
+            await call.answer("⚠️ ইউজার পাওয়া যায়নি!", show_alert=True)
+            return
+
+        if mode == "custom":
+            await state.set_state(DbMatcherState.waiting_admin_reply)
+            await state.update_data(reply_uid=int(target_uid), reply_title=req_title, reply_req_id=req_id)
+            await call.message.edit_text(
+                f"✏️ <b>{html.escape(str(meta.get('name', 'User')))}</b>-কে পাঠানোর জন্য আপনার উত্তর লিখুন (বা ছবি/পোস্টার পাঠান):\n\n"
+                f"🎬 রিকোয়েস্ট: <b>{html.escape(req_title)}</b>\n"
+                f"<i>(বাতিল করতে /cancel লিখুন)</i>",
+                parse_mode="HTML"
+            )
+            await call.answer()
+            return
+
+        safe_t = html.escape(req_title)
+        presets = {
+            "unreleased": (
+                f"📢 <b>রিকোয়েস্ট আপডেট:</b>\n\n"
+                f"আপনার রিকোয়েস্ট করা <b>{safe_t}</b> মুভি/সিরিজটি এখনো অফিশিয়ালি OTT বা HD-তে রিলিজ হয়নি!\n"
+                f"✨ রিলিজ হওয়া মাত্রই আমাদের অ্যাপে পেয়ে যাবেন। সাথেই থাকুন! ❤️"
+            ),
+            "soon": (
+                f"⏳ <b>রিকোয়েস্ট আপডেট:</b>\n\n"
+                f"আপনার রিকোয়েস্ট করা <b>{safe_t}</b> আমাদের আপলোড লিস্টে যুক্ত করা হয়েছে!\n"
+                f"🎬 খুব শীঘ্রই অ্যাপে আপলোড করা হবে, অনুগ্রহ করে একটু অপেক্ষা করুন। ❤️"
+            ),
+            "notfound": (
+                f"⚠️ <b>রিকোয়েস্ট আপডেট:</b>\n\n"
+                f"দুঃখিত! আপনার রিকোয়েস্ট করা <b>{safe_t}</b> এই মুহূর্তে আমাদের সার্ভারে পাওয়া যায়নি।\n"
+                f"💡 দয়া করে সঠিক ইংরেজি নাম ও রিলিজ সাল লিখে আবার রিকোয়েস্ট করুন! 🙏"
+            )
+        }
+        msg_to_user = presets.get(mode)
+        if not msg_to_user:
+            await call.answer()
+            return
+
+        try:
+            await ctx.bot.send_message(int(target_uid), msg_to_user, parse_mode="HTML")
+            kb_done = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🗑️ রিকোয়েস্টটি লিস্ট থেকে মুছুন", callback_data=f"dbm_done:{req_id}")
+            ]])
+            await call.message.edit_text(
+                f"✅ <b>উত্তর পাঠানো হয়েছে!</b>\n\n👤 ইউজার: <code>{target_uid}</code>\n🎬 রিকোয়েস্ট: <b>{safe_t}</b>",
+                parse_mode="HTML", reply_markup=kb_done
+            )
+            await call.answer("✅ পাঠানো হয়েছে!")
+        except TelegramForbiddenError:
+            await call.message.edit_text("⚠️ ইউজারটি বট ব্লক করেছে বা এখনো বটে /start দেয়নি!")
+            await call.answer("পাঠানো যায়নি!", show_alert=True)
+        except Exception as ex:
+            await call.answer(f"❌ এরর: {str(ex)[:60]}", show_alert=True)
+
+    @ctx.bot_router.message(DbMatcherState.waiting_admin_reply)
+    async def handle_dbm_custom_reply(message: types.Message, state: FSMContext):
+        if message.from_user.id not in ctx.ADMIN_IDS:
+            return
+        data = await state.get_data()
+        target_uid = data.get("reply_uid")
+        req_title = str(data.get("reply_title") or "")
+        req_id = str(data.get("reply_req_id") or "")
+        await state.clear()
+
+        if not target_uid:
+            await message.reply("⚠️ ইউজার আইডি পাওয়া যায়নি!")
+            return
+
+        header = f"💬 <b>রিকোয়েস্ট উত্তর ({html.escape(req_title)}):</b>\n\n"
+        try:
+            if message.photo:
+                cap = header + html.escape(message.caption or "")
+                await ctx.bot.send_photo(int(target_uid), photo=message.photo[-1].file_id, caption=cap[:1024], parse_mode="HTML")
+            elif message.text:
+                await ctx.bot.send_message(int(target_uid), text=header + html.escape(message.text), parse_mode="HTML")
+            else:
+                await ctx.bot.send_message(int(target_uid), text=header.strip(), parse_mode="HTML")
+                await ctx.bot.copy_message(int(target_uid), message.chat.id, message.message_id)
+
+            kb_done = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🗑️ রিকোয়েস্টটি লিস্ট থেকে মুছুন", callback_data=f"dbm_done:{req_id}")
+            ]]) if req_id else None
+            await message.reply("✅ আপনার উত্তর ইউজারের কাছে পাঠানো হয়েছে!", reply_markup=kb_done)
+        except TelegramForbiddenError:
+            await message.reply("⚠️ ইউজারটি বট ব্লক করেছে বা এখনো বটে /start দেয়নি!")
+        except Exception as ex:
+            await message.reply(f"❌ পাঠানো যায়নি: {html.escape(str(ex)[:120])}")
+
     # ---------------- REQUEST SEARCH & LANGUAGE-AWARE MATCHING ----------------
     async def _search_index_for_title(title: str, p_cfg: dict, cfg: dict) -> tuple:
         db_chs = _get_configured_channel_ids(p_cfg)
@@ -666,6 +809,7 @@ def setup(ctx):
 
         btns.append([
             InlineKeyboardButton(text=f"🚀 কনফার্ম — আপলোড ({len(sel)} টি)", callback_data=f"dbm_go:{req_id}"),
+            InlineKeyboardButton(text="💬 রিপ্লাই", callback_data=f"dbm_rep:{req_id}"),
             InlineKeyboardButton(text="❌ বাতিল", callback_data=f"dbm_ign:{req_id}")
         ])
         lang_hint = f" (🎯 ইউজার চেয়েছে: <b>{html.escape(req_lang)}</b>)" if req_lang else ""
@@ -1152,6 +1296,10 @@ def setup(ctx):
                         if len(r_title) < 2:
                             continue
 
+                        await ctx.set_data("smart_db_matcher", f"reqmeta_{req_id}", {
+                            "user_id": r_uid, "name": r_name, "title": r_title
+                        })
+
                         kws = _extract_keywords(r_title)
                         already_live = None
                         if kws:
@@ -1172,6 +1320,7 @@ def setup(ctx):
                                 except Exception:
                                     pass
                             kb_a = InlineKeyboardMarkup(inline_keyboard=[[
+                                InlineKeyboardButton(text="💬 রিপ্লাই দিন", callback_data=f"dbm_rep:{req_id}"),
                                 InlineKeyboardButton(text="✅ ডান / রিমুভ", callback_data=f"dbm_done:{req_id}")
                             ]])
                             txt_a = (
@@ -1203,7 +1352,10 @@ def setup(ctx):
                             langs_found = ", ".join(dict.fromkeys(f["lang_badge"] for f in files_data if f.get("lang_badge")))
                             kb = InlineKeyboardMarkup(inline_keyboard=[
                                 [InlineKeyboardButton(text=f"🔍 ভাষা ও ফাইল যাচাই ({len(files_data)} টি)", callback_data=f"dbm_open:{req_id}")],
-                                [InlineKeyboardButton(text="❌ ডিলিট / ইগনোর", callback_data=f"dbm_ign:{req_id}")]
+                                [
+                                    InlineKeyboardButton(text="💬 রিপ্লাই দিন", callback_data=f"dbm_rep:{req_id}"),
+                                    InlineKeyboardButton(text="❌ ডিলিট", callback_data=f"dbm_ign:{req_id}")
+                                ]
                             ])
                             alert_txt = (
                                 f"📩 <b>নতুন মুভি রিকোয়েস্ট ম্যাচ পাওয়া গেছে!</b>\n\n"
@@ -1216,9 +1368,10 @@ def setup(ctx):
                         else:
                             kb = InlineKeyboardMarkup(inline_keyboard=[
                                 [
-                                    InlineKeyboardButton(text="🔄 আবার খুঁজুন", callback_data=f"dbm_recheck:{req_id}"),
-                                    InlineKeyboardButton(text="✅ ডান / মুছে দিন", callback_data=f"dbm_done:{req_id}")
-                                ]
+                                    InlineKeyboardButton(text="💬 রিপ্লাই দিন", callback_data=f"dbm_rep:{req_id}"),
+                                    InlineKeyboardButton(text="🔄 আবার খুঁজুন", callback_data=f"dbm_recheck:{req_id}")
+                                ],
+                                [InlineKeyboardButton(text="✅ ডান / মুছে দিন", callback_data=f"dbm_done:{req_id}")]
                             ])
                             alert_txt = (
                                 f"📩 <b>নতুন মুভি রিকোয়েস্ট এসেছে!</b>\n\n"
