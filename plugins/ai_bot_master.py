@@ -15,8 +15,8 @@ except ImportError:
 
 PLUGIN_META = {
     "id": "ai_bot_master",
-    "name": "🎙️ Jarvis v5.2 (Full Freedom, Smart Gift & Learning)",
-    "version": "5.2",
+    "name": "🎙️ Jarvis v5.3 (Full Freedom, Smart Gift & Learning)",
+    "version": "5.3",
     "description": "১০০% ফুল পারমিশন: স্মার্ট গিফট+DM নোটিফিকেশন, চ্যানেল পোস্ট, ব্রডকাস্ট, প্রোমো কোড, স্থায়ী শেখা ও মেমরি, এবং DM মুভি লিংক।",
     "default_enabled": True,
     "ui_slot": "header",
@@ -146,6 +146,16 @@ def setup(ctx):
     db = ctx.users_col.database
     requests_col, withdraw_col, index_col, analytics_col, silent_col, promos_col = db["video_requests"], db["withdraw_requests"], db["channel_index"], db["ad_analytics"], db["silent_searches"], db["abm_promos"]
     COL_MAP = {"users": ctx.users_col, "videos": ctx.videos_col, "settings": ctx.settings_col, "chat": ctx.chat_col, "requests": requests_col, "withdraws": withdraw_col, "index": index_col, "analytics": analytics_col, "silent_searches": silent_col, "promos": promos_col}
+
+    def _clear_user_cache(uid: int):
+        fn = getattr(ctx, "clear_user_cache", None) or main_ns.get("clear_user_cache")
+        if callable(fn):
+            try: fn(uid)
+            except Exception: pass
+        uc = main_ns.get("USER_CACHE")
+        if isinstance(uc, dict):
+            uc.pop(uid, None)
+            uc.pop(str(uid), None)
 
     def _serialize_card(d: dict) -> dict:
         vid_id = str(d["_id"])
@@ -283,7 +293,7 @@ def setup(ctx):
             base = cur_v.replace(tzinfo=timezone.utc) if (cur_v and cur_v.replace(tzinfo=timezone.utc) > now) else now
             u_upd["$set"] = {"vip_until": base + timedelta(days=vdays)}
         if u_upd: await ctx.users_col.update_one({"user_id": uid}, u_upd)
-        ctx.clear_user_cache(uid)
+        _clear_user_cache(uid)
         parts_msg = ([f"{coins} কয়েন"] if coins > 0 else []) + ([f"{vdays} দিনের VIP"] if vdays > 0 else [])
         return {"ok": True, "msg": f"🎉 অভিনন্দন! আপনি {' ও '.join(parts_msg) or 'বোনাস'} পেয়েছেন!"}
 
@@ -368,7 +378,8 @@ def setup(ctx):
         for d in ads:
             for h, c in (d.get("hours") or {}).items(): ht[h] = ht.get(h, 0) + c
             for h, c in (d.get("high_cpm_hours") or {}).items(): hc[h] = hc.get(h, 0) + c
-        bh, bc, lbl = max(ht, key=ht.get) if ht else "21", (max(hc, key=hc.get) if hc else "21"), main_ns["hour_ampm_label"]
+        bh, bc = max(ht, key=ht.get) if ht else "21", (max(hc, key=hc.get) if hc else "21")
+        lbl = main_ns.get("hour_ampm_label") or (lambda h: f"{h}:00")
         ts = ", ".join(f"'{s['query']}' ({s.get('count', 1)})" for s in await silent_col.find().sort("count", -1).limit(3).to_list(3)) or "নেই"
         return f"লাইভ {lv} জন, ২৪ঘ অ্যাক্টিভ {a24} (মোট {tu})। আজ আনলক: Monetag {td.get('monetag',0)}, Direct {td.get('direct',0)}, Coin {td.get('coin',0)}। পিক সময় {lbl(int(bh))}, High-CPM {lbl(int(bc))}। না পাওয়া সার্চ: {ts}। পেন্ডিং Withdraw {await withdraw_col.count_documents({'status': 'pending'})}টি।"
 
@@ -442,7 +453,7 @@ def setup(ctx):
                     cv = t.get("vip_until")
                     base = cv.replace(tzinfo=timezone.utc) if (cv and cv.replace(tzinfo=timezone.utc) > now) else now
                     await ctx.users_col.update_one({"user_id": t["user_id"]}, {"$set": {"vip_until": base + timedelta(days=vdays)}})
-            for u in uids: ctx.clear_user_cache(u)
+            for u in uids: _clear_user_cache(u)
 
             gift_parts = ([f"{coins} কয়েন"] if coins > 0 else []) + ([f"{vdays} দিনের VIP"] if vdays > 0 else [])
             gift_txt = " ও ".join(gift_parts)
@@ -547,18 +558,23 @@ def setup(ctx):
             sn, q = int(cmd.get("serial") or 0), str(cmd.get("query") or "")
             v = await ctx.videos_col.find_one({"serial_num": sn} if sn else {"title": {"$regex": re.escape(q[:35]), "$options": "i"}})
             if not v: return "ভিডিওটি খুঁজে পাইনি।", None, False
-            if act == "repost_video": await main_ns["repost_video_doc"](v, datetime.now(timezone.utc)); return f"#{v.get('serial_num',0)} রিপোস্ট হয়েছে!", None, True
+            if act == "repost_video" and callable(main_ns.get("repost_video_doc")):
+                await main_ns["repost_video_doc"](v, datetime.now(timezone.utc)); return f"#{v.get('serial_num',0)} রিপোস্ট হয়েছে!", None, True
             now = datetime.now(timezone.utc)
             await ctx.videos_col.update_one({"_id": v["_id"]}, {"$set": {"is_published": True, "created_at": now, "last_viewed_at": now}, "$unset": {"publish_at": ""}})
-            ctx.clear_feed_cache(); await main_ns["send_channel_notification"](v); return f"#{v.get('serial_num',0)} পাবলিশ হয়েছে!", None, True
+            ctx.clear_feed_cache()
+            if callable(main_ns.get("send_channel_notification")): await main_ns["send_channel_notification"](v)
+            return f"#{v.get('serial_num',0)} পাবলিশ হয়েছে!", None, True
 
         if act == "fix_thumbs":
             broken = await ctx.videos_col.find({"$or": [{"thumbnail": ""}, {"thumbnail": None}, {"thumbnail": {"$exists": False}}], "thumb_file_id": {"$exists": True, "$ne": ""}}).limit(15).to_list(15)
             if not broken: return "সব থাম্বনেইল ঠিক আছে!", None, False
             async def _bh():
+                proc = main_ns.get("process_and_upload_thumb")
+                if not callable(proc): return
                 for v in broken:
                     try:
-                        u = await main_ns["process_and_upload_thumb"](v["thumb_file_id"])
+                        u = await proc(v["thumb_file_id"])
                         if u: await ctx.videos_col.update_one({"_id": v["_id"]}, {"$set": {"thumbnail": u}})
                     except Exception: pass
                 ctx.clear_feed_cache()
