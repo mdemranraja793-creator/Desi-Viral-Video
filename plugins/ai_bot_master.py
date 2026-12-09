@@ -15,8 +15,8 @@ except ImportError:
 
 PLUGIN_META = {
     "id": "ai_bot_master",
-    "name": "🎙️ Jarvis v5.3 (Full Freedom, Smart Gift & Learning)",
-    "version": "5.3",
+    "name": "🎙️ Jarvis v5.4 (Full Freedom, Smart Gift & Learning)",
+    "version": "5.4",
     "description": "১০০% ফুল পারমিশন: স্মার্ট গিফট+DM নোটিফিকেশন, চ্যানেল পোস্ট, ব্রডকাস্ট, প্রোমো কোড, স্থায়ী শেখা ও মেমরি, এবং DM মুভি লিংক।",
     "default_enabled": True,
     "ui_slot": "header",
@@ -146,6 +146,12 @@ def setup(ctx):
     db = ctx.users_col.database
     requests_col, withdraw_col, index_col, analytics_col, silent_col, promos_col = db["video_requests"], db["withdraw_requests"], db["channel_index"], db["ad_analytics"], db["silent_searches"], db["abm_promos"]
     COL_MAP = {"users": ctx.users_col, "videos": ctx.videos_col, "settings": ctx.settings_col, "chat": ctx.chat_col, "requests": requests_col, "withdraws": withdraw_col, "index": index_col, "analytics": analytics_col, "silent_searches": silent_col, "promos": promos_col}
+
+    def _get_col(cname: str, all_cols: list):
+        col = COL_MAP.get(cname)
+        if col is None and cname in all_cols:
+            col = db[cname]
+        return col
 
     def _clear_user_cache(uid: int):
         fn = getattr(ctx, "clear_user_cache", None) or main_ns.get("clear_user_cache")
@@ -315,7 +321,7 @@ def setup(ctx):
         cname = str(cmd.get("collection") or "").strip().lower()
         all_cols = await db.list_collection_names()
         if cname == "list_collections": return json.dumps(all_cols, ensure_ascii=False)
-        col = COL_MAP.get(cname) or (db[cname] if cname in all_cols else None)
+        col = _get_col(cname, all_cols)
         if col is None: return f"Error: unknown collection '{cname}'."
         op = str(cmd.get("op") or "find").lower()
         try:
@@ -338,7 +344,7 @@ def setup(ctx):
     async def _run_db_write(cmd: dict, freedom: bool) -> tuple:
         cname = str(cmd.get("collection") or "").strip().lower()
         all_cols = await db.list_collection_names()
-        col = COL_MAP.get(cname) or (db[cname] if cname in all_cols else None)
+        col = _get_col(cname, all_cols)
         if col is None: return f"Error: unknown collection '{cname}'.", None, False
         op = str(cmd.get("op") or "update_one").lower()
         flt, upd, doc = _sanitize_mongo(cmd.get("filter") or {}), _sanitize_mongo(cmd.get("update") or {}), _sanitize_mongo(cmd.get("document") or {})
@@ -386,7 +392,8 @@ def setup(ctx):
     async def _run_confirmed_action(p: dict) -> str:
         act = p.get("action")
         if act == "dyn_write":
-            col = COL_MAP.get(p["cname"]) or db[p["cname"]]
+            col = COL_MAP.get(p["cname"])
+            if col is None: col = db[p["cname"]]
             if p["op"] == "update_many": r = await col.update_many(p["filter"], p["update"] if any(k.startswith("$") for k in p["update"]) else {"$set": p["update"]}); res = f"✅ {r.modified_count}টি আপডেট করেছি!"
             elif p["op"] == "delete_one": r = await col.delete_one(p["filter"]); res = f"🗑️ {r.deleted_count}টি ডিলিট করেছি!"
             elif p["op"] == "delete_many": r = await col.delete_many(p["filter"]); res = f"🗑️ {r.deleted_count}টি ডিলিট করেছি!"
