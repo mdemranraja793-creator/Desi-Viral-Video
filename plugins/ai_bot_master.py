@@ -15,9 +15,9 @@ except ImportError:
 
 PLUGIN_META = {
     "id": "ai_bot_master",
-    "name": "🎙️ Jarvis v5 (100% Full Freedom & Self-Learning)",
-    "version": "5.0",
-    "description": "১০০% ফুল পারমিশন: সরাসরি চ্যানেল পোস্ট, বট ব্রডকাস্ট, প্রোমো কোড সিস্টেম, স্থায়ী শেখা ও মেমরি, আবেগী কথোপকথন এবং DM মুভি লিংক।",
+    "name": "🎙️ Jarvis v5.2 (Full Freedom, Smart Gift & Learning)",
+    "version": "5.2",
+    "description": "১০০% ফুল পারমিশন: স্মার্ট গিফট+DM নোটিফিকেশন, চ্যানেল পোস্ট, ব্রডকাস্ট, প্রোমো কোড, স্থায়ী শেখা ও মেমরি, এবং DM মুভি লিংক।",
     "default_enabled": True,
     "ui_slot": "header",
     "config_schema": [
@@ -77,10 +77,13 @@ async def _text_to_female_voice_mp3(text: str, voice_name: str = "bn-BD-Nabanita
     clean = re.sub(r"\s+", " ", re.sub(r"[*_`#\[\]<>|•]+", " ", re.sub(r"https?://\S+", "", text or ""))).strip()[:650]
     if not clean: return b""
     if HAS_EDGE_TTS:
-        try:
+        async def _run_edge():
             comm = edge_tts.Communicate(clean, voice_name.strip() or "bn-BD-NabanitaNeural", rate="+5%", pitch="+2Hz")
             chunks = [c["data"] async for c in comm.stream() if c.get("type") == "audio"]
-            if len(b"".join(chunks)) > 500: return b"".join(chunks)
+            return b"".join(chunks)
+        try:
+            data = await asyncio.wait_for(_run_edge(), timeout=12.0)
+            if len(data) > 500: return data
         except Exception as ex: print(f"[EdgeTTS Warn] {ex}")
     try:
         parts, cur = [], ""
@@ -91,7 +94,7 @@ async def _text_to_female_voice_mp3(text: str, voice_name: str = "bn-BD-Nabanita
                 cur = w
         if cur: parts.append(cur)
         out = []
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
             for p in parts[:4]:
                 r = await client.get(f"https://translate.google.com/translate_tts?ie=UTF-8&q={urllib.parse.quote(p)}&tl=bn&client=tw-ob", headers={"User-Agent": "Mozilla/5.0"})
                 if r.status_code == 200 and len(r.content) > 400: out.append(r.content)
@@ -107,7 +110,7 @@ async def _transcribe_audio_with_ai(audio_bytes: bytes, mime_type: str, cfg: dic
         if gem_keys:
             b64_a = base64.b64encode(audio_bytes).decode("ascii")
             models = list(dict.fromkeys([str(p_saved.get("preferred_model") or "gemini-2.5-flash").strip(), "gemini-2.5-flash", "gemini-flash-latest"]))
-            async with httpx.AsyncClient(timeout=18.0) as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 for key in gem_keys[:2]:
                     for mdl in models:
                         try:
@@ -124,8 +127,8 @@ async def _transcribe_audio_with_ai(audio_bytes: bytes, mime_type: str, cfg: dic
     groq_keys = [str(k).strip() for k in (cfg.get("groq_api_keys") or []) if str(k).strip() and k != "__gemini_fallback__"]
     if groq_keys:
         ext = "ogg" if "ogg" in mime_type else ("mp4" if "mp4" in mime_type else "webm")
-        bn_prompt = "বাংলাদেশে কথা হচ্ছে। চ্যানেল, পোস্ট, ব্রডকাস্ট, প্রোমো কোড, কয়েন, ভিআইপি, ইউজার, মেম্বার, মিনি অ্যাপ, সুমি।"
-        async with httpx.AsyncClient(timeout=18.0) as client:
+        bn_prompt = "বাংলাদেশে কথা হচ্ছে। গিফট, কয়েন, ভিআইপি, ইউজার, চ্যানেল, পোস্ট, ব্রডকাস্ট, প্রোমো কোড, সুমি।"
+        async with httpx.AsyncClient(timeout=15.0) as client:
             for key in groq_keys[:2]:
                 for w_mdl in ("whisper-large-v3", "whisper-large-v3-turbo"):
                     try:
@@ -284,11 +287,10 @@ def setup(ctx):
         parts_msg = ([f"{coins} কয়েন"] if coins > 0 else []) + ([f"{vdays} দিনের VIP"] if vdays > 0 else [])
         return {"ok": True, "msg": f"🎉 অভিনন্দন! আপনি {' ও '.join(parts_msg) or 'বোনাস'} পেয়েছেন!"}
 
-    # ---------------- 2) CHANNEL DISCOVERY + 100% FULL PERMISSION TOOLS ----------------
+    # ---------------- 2) CHANNEL DISCOVERY + SMART GIFT & DB TOOLS ----------------
     async def _discover_channels(cfg: dict) -> list:
         ch_set = []
-        saved = await ctx.get_data("ai_bot_master", "saved_channels", []) or []
-        for s in saved:
+        for s in (await ctx.get_data("ai_bot_master", "saved_channels", []) or []):
             if s and s not in ch_set: ch_set.append(str(s).strip())
         for k, v in (cfg or {}).items():
             if "channel" in str(k).lower():
@@ -296,16 +298,15 @@ def setup(ctx):
                     for it in v:
                         cid = it.get("id") if isinstance(it, dict) else str(it).strip()
                         if cid and cid not in ch_set: ch_set.append(cid)
-                elif isinstance(v, str) and v.strip() and v.strip() not in ch_set:
-                    ch_set.append(v.strip())
+                elif isinstance(v, str) and v.strip() and v.strip() not in ch_set: ch_set.append(v.strip())
         return ch_set
 
     async def _run_db_query(cmd: dict) -> str:
         cname = str(cmd.get("collection") or "").strip().lower()
-        if cname == "list_collections":
-            return json.dumps(await db.list_collection_names(), ensure_ascii=False)
-        col = COL_MAP.get(cname) or (db[cname] if cname in (await db.list_collection_names()) else None)
-        if col is None: return f"Error: unknown collection '{cname}'. Valid: {', '.join(COL_MAP)}."
+        all_cols = await db.list_collection_names()
+        if cname == "list_collections": return json.dumps(all_cols, ensure_ascii=False)
+        col = COL_MAP.get(cname) or (db[cname] if cname in all_cols else None)
+        if col is None: return f"Error: unknown collection '{cname}'."
         op = str(cmd.get("op") or "find").lower()
         try:
             if op == "count": return json.dumps({"count": await col.count_documents(_sanitize_mongo(cmd.get("filter") or {}))}, ensure_ascii=False)
@@ -326,16 +327,15 @@ def setup(ctx):
 
     async def _run_db_write(cmd: dict, freedom: bool) -> tuple:
         cname = str(cmd.get("collection") or "").strip().lower()
-        col = COL_MAP.get(cname) or (db[cname] if cname in (await db.list_collection_names()) else None)
+        all_cols = await db.list_collection_names()
+        col = COL_MAP.get(cname) or (db[cname] if cname in all_cols else None)
         if col is None: return f"Error: unknown collection '{cname}'.", None, False
         op = str(cmd.get("op") or "update_one").lower()
         flt, upd, doc = _sanitize_mongo(cmd.get("filter") or {}), _sanitize_mongo(cmd.get("update") or {}), _sanitize_mongo(cmd.get("document") or {})
         if cname == "settings" and op != "update_one": return "Settings only allows update_one.", None, False
-
         if op in ("delete_one", "delete_many", "update_many"):
             cnt = await col.count_documents(flt) if flt or op != "delete_many" else 0
             if cnt == 0: return "ওই শর্তে ডাটাবেসে কোনো আইটেম পাওয়া যায়নি।", None, False
-            # In 100% Full Freedom Mode, execute delete_one and update_many directly; confirm only huge bulk delete_many (>5 docs)
             if freedom and (op != "delete_many" or cnt <= 5):
                 if op == "update_many": r = await col.update_many(flt, upd if any(k.startswith("$") for k in upd) else {"$set": upd}); res = f"{cname}: {r.modified_count}টি আপডেট হয়েছে"
                 elif op == "delete_one": r = await col.delete_one(flt); res = f"{cname}: {r.deleted_count}টি ডিলিট হয়েছে"
@@ -345,7 +345,6 @@ def setup(ctx):
                 return res, None, True
             cid = secrets.token_hex(4); _PENDING_CONFIRMS[cid] = {"action": "dyn_write", "cname": cname, "op": op, "filter": flt, "update": upd}
             return f"{cname}-এর {cnt}টি ডাটায় '{op}' করতে কনফার্ম করো?", (cid, f"⚡ হ্যাঁ, {cnt}টিতে করো"), False
-
         if op == "update_one":
             if not flt and cname != "settings": return "কোন ডাটা আপডেট করব তার filter দাও।", None, False
             if cname == "settings": flt = {"_id": "global"}
@@ -407,25 +406,74 @@ def setup(ctx):
         return {"ok": True, "reply": rep, "audio_base64": base64.b64encode(mp3).decode("ascii") if mp3 else ""}
 
     async def _run_special_tool(act: str, cmd: dict, admin_uid: int, cfg: dict, freedom: bool) -> tuple:
+        if act == "gift_users":
+            coins = int(cmd.get("coins") or 0)
+            vdays = int(cmd.get("vip_days") or 0)
+            if coins == 0 and vdays == 0: return "ERROR: Specify coins or vip_days > 0.", None, False
+            limit = min(50, max(1, int(cmd.get("limit") or 10)))
+            hours = int(cmd.get("hours") or 0)
+            criteria = str(cmd.get("criteria") or "most_active").lower()
+            raw_uids = [int(x) for x in (cmd.get("user_ids") or []) if str(x).lstrip("-").isdigit()]
+            reason = str(cmd.get("reason") or "অ্যাপে দারুণ অ্যাক্টিভ থাকার জন্য").strip()
+            now = datetime.now(timezone.utc)
+
+            if raw_uids:
+                targets = await ctx.users_col.find({"user_id": {"$in": raw_uids}}, {"user_id": 1, "name": 1, "vip_until": 1}).limit(50).to_list(50)
+            else:
+                flt = {"is_blocked": {"$ne": True}}
+                if hours > 0: flt["last_active"] = {"$gte": now - timedelta(hours=hours)}
+                sample = await ctx.users_col.find_one({}, {"_id": 0}) or {}
+                if criteria == "most_unlocked" and "unlocked_videos" in sample:
+                    pipe = [{"$match": flt}, {"$addFields": {"_ul": {"$size": {"$ifNull": ["$unlocked_videos", []]}}}}, {"$sort": {"_ul": -1, "total_refs": -1, "last_active": -1}}, {"$limit": limit}, {"$project": {"user_id": 1, "name": 1, "vip_until": 1, "_ul": 1}}]
+                    targets = await ctx.users_col.aggregate(pipe).to_list(limit)
+                elif criteria == "most_refs":
+                    targets = await ctx.users_col.find(flt, {"user_id": 1, "name": 1, "vip_until": 1, "total_refs": 1}).sort([("total_refs", -1), ("last_active", -1)]).limit(limit).to_list(limit)
+                elif criteria == "top_coins":
+                    targets = await ctx.users_col.find(flt, {"user_id": 1, "name": 1, "vip_until": 1, "coins": 1}).sort([("coins", -1), ("last_active", -1)]).limit(limit).to_list(limit)
+                else:
+                    targets = await ctx.users_col.find(flt, {"user_id": 1, "name": 1, "vip_until": 1, "total_refs": 1, "last_active": 1}).sort([("total_refs", -1), ("coins", -1), ("last_active", -1)]).limit(limit).to_list(limit)
+
+            if not targets: return "ওই শর্তে কোনো ইউজার পাওয়া যায়নি।", None, False
+            uids = [int(t["user_id"]) for t in targets]
+            if coins != 0:
+                await ctx.users_col.update_many({"user_id": {"$in": uids}}, {"$inc": {"coins": coins}})
+            if vdays > 0:
+                for t in targets:
+                    cv = t.get("vip_until")
+                    base = cv.replace(tzinfo=timezone.utc) if (cv and cv.replace(tzinfo=timezone.utc) > now) else now
+                    await ctx.users_col.update_one({"user_id": t["user_id"]}, {"$set": {"vip_until": base + timedelta(days=vdays)}})
+            for u in uids: ctx.clear_user_cache(u)
+
+            gift_parts = ([f"{coins} কয়েন"] if coins > 0 else []) + ([f"{vdays} দিনের VIP"] if vdays > 0 else [])
+            gift_txt = " ও ".join(gift_parts)
+            if cmd.get("notify", True):
+                dm_txt = f"🎁 <b>অভিনন্দন! এডমিনের পক্ষ থেকে স্পেশাল গিফট!</b>\n\n{html.escape(reason)} আপনি <b>{html.escape(gift_txt)}</b> গিফট পেয়েছেন! ❤️\n\n👇 নিচের বাটনে চাপ দিয়ে এখনি দেখে নিন:"
+                async def _notify_gifted():
+                    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎬 অ্যাপ ওপেন করুন", web_app=WebAppInfo(url=ctx.mini_app_url))]]) if ctx.mini_app_url else None
+                    for u_id in uids:
+                        try: await ctx.bot.send_message(u_id, dm_txt, parse_mode="HTML", reply_markup=kb); await asyncio.sleep(0.06)
+                        except Exception: pass
+                asyncio.create_task(_notify_gifted())
+
+            who = ", ".join(f"{t.get('name', 'User')} ({t['user_id']})" for t in targets[:6]) + (f" +{len(targets)-6} more" if len(targets) > 6 else "")
+            return f"GIFTED {gift_txt} to {len(targets)} users & DM notified: {who}", None, True
+
         if act == "post_to_channel":
             text = str(cmd.get("text") or "").strip()
             if len(text) < 3: return "ERROR: post_to_channel requires non-empty 'text'.", None, False
             target = str(cmd.get("channel") or "").strip()
             chs = [target] if target else (await _discover_channels(cfg))
-            if not chs: return "ERROR: No channels found in settings or saved_channels! Ask Boss once for the channel @username or -100 ID.", None, False
+            if not chs: return "ERROR: No channels found! Ask Boss once for channel @username or -100 ID.", None, False
             btn_lbl = str(cmd.get("button_text") or "🎬 অ্যাপে গিয়ে দেখুন").strip()
             bot_u = (main_ns.get("BOT_USERNAME") or ctx.bot_username or "").strip()
-            kb = None
-            if cmd.get("add_button", True) and bot_u:
-                kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=btn_lbl, url=f"https://t.me/{bot_u}?start=app")]])
+            kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=btn_lbl, url=f"https://t.me/{bot_u}?start=app")]]) if (cmd.get("add_button", True) and bot_u) else None
             posted, errs = [], []
             for ch in chs:
                 tgt = int(ch) if (ch.startswith("-100") or ch.lstrip("-").isdigit()) else (ch if ch.startswith("@") else f"@{ch}")
                 try:
                     m = await ctx.bot.send_message(tgt, text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
                     posted.append(f"{tgt} (msg #{m.message_id})")
-                except Exception as ex:
-                    errs.append(f"{tgt}: {ex}")
+                except Exception as ex: errs.append(f"{tgt}: {ex}")
             if not posted: return f"CHANNEL POST FAILED: {' | '.join(errs)}", None, False
             return f"POSTED TO CHANNEL: {', '.join(posted)}" + (f" | Errors: {', '.join(errs)}" if errs else ""), None, True
 
@@ -433,26 +481,22 @@ def setup(ctx):
             ch = str(cmd.get("channel") or "").strip()
             if not ch: return "Channel ID/@username missing.", None, False
             saved = await ctx.get_data("ai_bot_master", "saved_channels", []) or []
-            if ch not in saved:
-                saved.append(ch); await ctx.set_data("ai_bot_master", "saved_channels", saved)
-            return f"চ্যানেল '{ch}' স্থায়ীভাবে সেভ করে নিয়েছি!", None, True
+            if ch not in saved: saved.append(ch); await ctx.set_data("ai_bot_master", "saved_channels", saved)
+            return f"চ্যানেল '{ch}' স্থায়ীভাবে সেভ করেছি!", None, True
 
         if act == "learn_rule":
             rule = str(cmd.get("rule") or "").strip()[:180]
             if not rule: return "No rule text.", None, False
             rules = await ctx.get_data("ai_bot_master", "learned_rules", []) or []
-            if rule not in rules:
-                rules = (rules + [rule])[-15:]
-                await ctx.set_data("ai_bot_master", "learned_rules", rules)
+            if rule not in rules: await ctx.set_data("ai_bot_master", "learned_rules", (rules + [rule])[-15:])
             return f"শিখে ও মনে রেখেছি: {rule}", None, True
 
         if act == "create_promo":
             code = re.sub(r"[^A-Z0-9]", "", str(cmd.get("code") or "").upper()) or f"GIFT{secrets.token_hex(2).upper()}"
             coins, vdays, max_u, hrs = max(0, int(cmd.get("coins") or 0)), max(0, int(cmd.get("vip_days") or 0)), max(1, int(cmd.get("max_uses") or 50)), int(cmd.get("expire_hours") or 48)
             if coins == 0 and vdays == 0: coins = 20
-            exp = datetime.now(timezone.utc) + timedelta(hours=max(1, hrs))
-            await promos_col.update_one({"code": code}, {"$set": {"code": code, "coins": coins, "vip_days": vdays, "max_uses": max_u, "expires_at": exp, "active": True}, "$setOnInsert": {"uses": 0, "used_by": [], "created_at": datetime.now(timezone.utc)}}, upsert=True)
-            return f"PROMO CREATED: Code={code}, Coins={coins}, VIP_Days={vdays}, MaxUses={max_u}, ExpireHours={hrs}. Users can redeem via 🎁 button in Mini App!", None, True
+            await promos_col.update_one({"code": code}, {"$set": {"code": code, "coins": coins, "vip_days": vdays, "max_uses": max_u, "expires_at": datetime.now(timezone.utc) + timedelta(hours=max(1, hrs)), "active": True}, "$setOnInsert": {"uses": 0, "used_by": [], "created_at": datetime.now(timezone.utc)}}, upsert=True)
+            return f"PROMO CREATED: Code={code}, Coins={coins}, VIP_Days={vdays}, MaxUses={max_u}. Redeem via 🎁 button!", None, True
 
         if act == "broadcast":
             t = str(cmd.get("text") or "").strip()
@@ -460,7 +504,7 @@ def setup(ctx):
             if freedom and callable(main_ns.get("do_broadcast")):
                 tot_u = await ctx.users_col.count_documents({"is_blocked": {"$ne": True}})
                 asyncio.create_task(main_ns["do_broadcast"](t, ""))
-                return f"BROADCAST STARTED directly to ~{tot_u} active users!", None, True
+                return f"BROADCAST STARTED to ~{tot_u} users!", None, True
             cid = secrets.token_hex(4); _PENDING_CONFIRMS[cid] = {"action": "broadcast", "text": t}
             return f"সবাইকে পাঠাবো?\n\"{t[:120]}\"", (cid, "🚀 ব্রডকাস্ট পাঠান"), False
 
@@ -543,23 +587,26 @@ def setup(ctx):
         rules = await ctx.get_data("ai_bot_master", "learned_rules", []) or []
         ch_list = await _discover_channels(cfg)
         cols = await db.list_collection_names()
+        sample_u = await ctx.users_col.find_one({}, {"_id": 0}) or {}
+        u_fields = [k for k in sample_u.keys() if k not in ("ip", "token")]
         now_bd = datetime.now(BD_TZ).strftime("%Y-%m-%d %I:%M %p")
         plugins_s = ", ".join((main_ns.get("LOADED_PLUGINS") or {}).keys())
 
         sys_p = (
             f"You are '{bot_name}', Admin's deeply caring, affectionate Bangladeshi female partner & 100% FULL-PERMISSION AI manager.\n"
-            f"BD Time: {now_bd}. Channels: {ch_list or 'None saved yet'}. DB Collections: {cols}. Plugins: [{plugins_s}].\n"
+            f"BD Time: {now_bd}. Channels: {ch_list or 'None'}. Collections: {cols}. User fields: {u_fields}. Plugins: [{plugins_s}].\n"
             f"Memory: [{mem_note or 'None'}]. Learned Rules: {rules}.\n"
-            "CRITICAL ANTI-FAKE-PROMISE RULES:\n"
-            "1) NEVER say 'আমি পাঠাচ্ছি / পোস্ট করছি / বানিয়ে দিচ্ছি / অনুমতি দিন' in action='chat'! You ALREADY have 100% full permission! If Admin asks to post, broadcast, make promo, update coins, or edit anything -> CALL THE TOOL IMMEDIATELY!\n"
-            "2) If you haven't run a tool yet for a requested task, DO NOT return action='chat' claiming you did it. Call the real tool first!\n"
-            "3) When chatting emotionally (sadness, tiredness, love, casual), be genuinely warm, loving, comforting in natural Bangladeshi Bengali (avoid sounding robotic or repeating 'বস' excessively).\n"
+            "STRICT HONESTY & EXECUTION RULES:\n"
+            "1) NEVER claim 'পাঠাচ্ছি / পোস্ট করছি / শেষ করছি / করে দিচ্ছি / অনুমতি দিন' in action='chat'! You ALREADY have 100% permission—call the REAL TOOL right now!\n"
+            "2) If you don't know which task/ID/channel Admin means, ask sweetly and honestly.\n"
+            "3) For gifting coins/VIP (active users, top referrers, most unlocked, or specific user_ids) -> ALWAYS use gift_users (it updates DB AND sends DM notification to each user automatically!).\n"
+            "4) In emotional/casual talk, be genuinely warm, loving, comforting in natural Bangladeshi Bengali.\n"
             "TOOLS (Output ONLY 1 JSON per step):\n"
+            "- gift_users: {\"action\":\"gift_users\",\"criteria\":\"most_active|most_refs|most_unlocked|top_coins\",\"hours\":48,\"limit\":10,\"user_ids\":[],\"coins\":10,\"vip_days\":0,\"reason\":\"অ্যাপে অ্যাক্টিভ থাকার জন্য\",\"notify\":true}\n"
             "- post_to_channel: {\"action\":\"post_to_channel\",\"text\":\"HTML post\",\"channel\":\"optional @id\",\"button_text\":\"🎬 অ্যাপ ওপেন করুন\",\"add_button\":true}\n"
-            "- broadcast (to all bot users DM): {\"action\":\"broadcast\",\"text\":\"HTML message\"}\n"
+            "- broadcast (all bot users DM): {\"action\":\"broadcast\",\"text\":\"HTML message\"}\n"
             "- create_promo: {\"action\":\"create_promo\",\"code\":\"optional\",\"coins\":50,\"vip_days\":0,\"max_uses\":50,\"expire_hours\":48}\n"
-            "- save_channel: {\"action\":\"save_channel\",\"channel\":\"@username_or_-100id\"}\n"
-            "- learn_rule: {\"action\":\"learn_rule\",\"rule\":\"short habit/rule to remember forever\"}\n"
+            "- save_channel / learn_rule: {\"action\":\"save_channel\",\"channel\":\"...\"} | {\"action\":\"learn_rule\",\"rule\":\"...\"}\n"
             "- db_query: {\"action\":\"db_query\",\"collection\":\"users|videos|requests|withdraws|promos|chat|index|analytics|silent_searches|settings\",\"op\":\"find|count|aggregate\",\"filter\":{},\"pipeline\":[],\"sort\":[[\"field\",-1]],\"limit\":10} (supports {\"$hours_ago\":N}, {\"$days_ago\":N})\n"
             "- db_write: {\"action\":\"db_write\",\"collection\":\"...\",\"op\":\"update_one|update_many|delete_one|insert_one\",\"filter\":{},\"update\":{\"$set\":{...}}}\n"
             "- Others: search_db_upload(query), repost_video(serial,query), publish_video(serial,query), fix_thumbs, business_advisor, targeted_nudge(uids,text), send_dm(user_id,text), toggle_plugin(plugin_id,value).\n"
@@ -568,10 +615,10 @@ def setup(ctx):
 
         turn_msgs = [*hist[-12:], {"role": "user", "content": txt_in}]
         reply_txt, confirm_info, proofs = "", None, []
-        promise_pat = re.compile(r"(পাঠাচ্ছি|পোস্ট করছি|পোস্ট করে দি|পাঠিয়ে দি|তৈরি করছি|বানিয়ে দি|অনুমতি দিন)")
+        promise_pat = re.compile(r"(পাঠাচ্ছি|পোস্ট করছি|পোস্ট করে দি|পাঠিয়ে দি|তৈরি করছি|বানিয়ে দি|অনুমতি দিন|শেষ করছি|কাজ করছি|গুছিয়ে নি|করে দিচ্ছি|করে দেব|পাঠাবো|শুরু করছি|গিফট করছি)")
 
         for _step in range(5):
-            raw, _, _ = await call_ai(keys, sys_p, turn_msgs, max_tokens=650, temperature=0.65)
+            raw, _, _ = await asyncio.wait_for(call_ai(keys, sys_p, turn_msgs, max_tokens=650, temperature=0.65), timeout=25.0)
             if not raw:
                 reply_txt = "এই মুহূর্তে AI সার্ভারে একটু সমস্যা হচ্ছে, একটু পর আবার বলো?"
                 break
@@ -591,10 +638,9 @@ def setup(ctx):
             act = str(cmd.get("action") or "chat")
             if act == "chat":
                 cand = str(cmd.get("reply") or "").strip()
-                # Anti-Fake-Promise Guardrail: block promising an action without actually running any tool!
                 if not proofs and _step < 3 and promise_pat.search(cand):
                     turn_msgs.append({"role": "assistant", "content": mj.group(0)})
-                    turn_msgs.append({"role": "user", "content": "SYSTEM BLOCK: You claimed you are doing/posting something WITHOUT calling any tool! Call the REAL tool right now (post_to_channel / broadcast / create_promo / db_write) or tell the truth if channel/info is missing."})
+                    turn_msgs.append({"role": "user", "content": "SYSTEM BLOCK: Do NOT claim you are doing/gifting/posting without calling a tool! Call gift_users/post_to_channel/broadcast/db_write right now, or ask honestly what is missing."})
                     continue
                 reply_txt = cand
                 break
@@ -616,7 +662,7 @@ def setup(ctx):
                 if conf: reply_txt, confirm_info = res_sp, conf; break
                 if res_sp:
                     turn_msgs.append({"role": "assistant", "content": mj.group(0)})
-                    turn_msgs.append({"role": "user", "content": f"TOOL_RESULT: {res_sp}\nNow give honest final JSON action='chat' telling Boss what actually happened."})
+                    turn_msgs.append({"role": "user", "content": f"TOOL_RESULT: {res_sp}\nGive honest final JSON action='chat' telling Boss what actually happened."})
                     continue
                 reply_txt = str(cmd.get("reply") or "কাজটি হয়ে গেছে!")
                 break
@@ -641,7 +687,7 @@ def setup(ctx):
             ti = await _transcribe_audio_with_ai(ab, str(b.get("mime_type") or "audio/webm").split(";")[0], cfg, main_ns)
             if not ti: return {"ok": True, "empty": True, "hint": "স্পষ্ট শুনতে পাইনি, আবার বলো!"}
         if not ti: raise HTTPException(400, "কথা শোনা যায়নি!")
-        rep, conf = await _run_jarvis_turn(uid, ti, cfg)
+        rep, conf = await asyncio.wait_for(_run_jarvis_turn(uid, ti, cfg), timeout=45.0)
         mp3 = await _text_to_female_voice_mp3(rep.split("\n\n✅ [সিস্টেম প্রমাণ:")[0], str(pc.get("voice_name") or "bn-BD-NabanitaNeural"))
         return {"ok": True, "empty": False, "transcript": ti, "reply": rep, "confirm": {"cid": conf[0], "label": conf[1]} if conf else None, "audio_base64": base64.b64encode(mp3).decode("ascii") if mp3 else ""}
 
@@ -666,7 +712,7 @@ def setup(ctx):
         except Exception: pass
         await call.answer("✅ রিকোয়েস্ট পাঠানো হয়েছে!")
 
-    @ctx.bot_router.message(StateFilter(None), F.from_user & F.from_user.id.in_(ctx.ADMIN_IDS), F.voice | F.audio)
+    @ctx.bot_router.message(StateFilter(None), F.chat.type == "private", F.from_user.id.in_(ctx.ADMIN_IDS), F.voice | F.audio)
     async def handle_admin_bot_voice(message: types.Message):
         en, pc = await ctx.get_plugin_config("ai_bot_master")
         if not en or not pc.get("enable_dm_ai", True): return
@@ -678,23 +724,31 @@ def setup(ctx):
             cfg = await ctx.get_settings()
             spoken = await _transcribe_audio_with_ai(bio.getvalue(), "audio/ogg", cfg, main_ns)
             if not spoken: return await wm.edit_text("⚠️ কথা স্পষ্ট বুঝতে পারিনি, আবার বলো!")
-            rep, conf = await _run_jarvis_turn(message.from_user.id, spoken, cfg)
+            rep, conf = await asyncio.wait_for(_run_jarvis_turn(message.from_user.id, spoken, cfg), timeout=45.0)
             mp3 = await _text_to_female_voice_mp3(rep.split("\n\n✅ [সিস্টেম প্রমাণ:")[0], str(pc.get("voice_name") or "bn-BD-NabanitaNeural"))
             try: await wm.delete()
             except Exception: pass
             kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=conf[1], callback_data=f"abm_conf:yes:{conf[0]}"), InlineKeyboardButton(text="❌ বাতিল", callback_data=f"abm_conf:no:{conf[0]}")]]) if conf else None
             cap = f"🗣️ <i>{html.escape(spoken[:120])}</i>\n\n💖 {html.escape(rep)}"
             if mp3: await message.reply_voice(BufferedInputFile(mp3, filename="reply.mp3"), caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
-            else: await message.reply(cap, parse_mode="HTML", reply_markup=kb)
-        except Exception as ex: await wm.edit_text(f"❌ এরর: {html.escape(str(ex)[:120])}")
+            else: await message.reply(cap[:4000], parse_mode="HTML", reply_markup=kb)
+        except Exception as ex:
+            try: await wm.edit_text(f"❌ এরর: {html.escape(str(ex)[:150])}")
+            except Exception: pass
 
-    @ctx.bot_router.message(StateFilter(None), F.from_user & F.from_user.id.in_(ctx.ADMIN_IDS), F.text & ~F.text.startswith("/"))
+    @ctx.bot_router.message(StateFilter(None), F.chat.type == "private", F.from_user.id.in_(ctx.ADMIN_IDS), F.text, ~F.text.startswith("/"))
     async def handle_admin_bot_text(message: types.Message):
         en, pc = await ctx.get_plugin_config("ai_bot_master")
-        if not en or not pc.get("enable_dm_ai", True) or not (message.text or "").strip(): return
-        rep, conf = await _run_jarvis_turn(message.from_user.id, message.text.strip(), await ctx.get_settings())
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=conf[1], callback_data=f"abm_conf:yes:{conf[0]}"), InlineKeyboardButton(text="❌ বাতিল", callback_data=f"abm_conf:no:{conf[0]}")]]) if conf else None
-        await message.reply(f"💖 {html.escape(rep)}", parse_mode="HTML", reply_markup=kb)
+        txt = (message.text or "").strip()
+        if not en or not pc.get("enable_dm_ai", True) or not txt: return
+        wm = await message.reply("💭 ভাবছি...")
+        try:
+            rep, conf = await asyncio.wait_for(_run_jarvis_turn(message.from_user.id, txt, await ctx.get_settings()), timeout=45.0)
+            kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=conf[1], callback_data=f"abm_conf:yes:{conf[0]}"), InlineKeyboardButton(text="❌ বাতিল", callback_data=f"abm_conf:no:{conf[0]}")]]) if conf else None
+            await wm.edit_text(f"💖 {html.escape(rep[:3900])}", parse_mode="HTML", reply_markup=kb)
+        except Exception as ex:
+            try: await wm.edit_text(f"❌ এরর হয়েছে: {html.escape(str(ex)[:150])}")
+            except Exception: pass
 
     async def smart_cleanup_spam(message: types.Message):
         if message.from_user and message.from_user.id in ctx.ADMIN_IDS: return
@@ -863,7 +917,7 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
         const initMic = async () => { if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { VVPlugin.showToast("মাইক সাপোর্ট নেই!", "error"); return false; } if (!stream) stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); if (!actx) { const AC = window.AudioContext || window.webkitAudioContext; actx = new AC(); } return true; };
         if (hBtn) {
           hBtn.onclick = () => {
-            VVPlugin.openModal("💖 " + AI_NAME + " (100% Full Power)", '<div class="flex flex-col items-center space-y-2.5 py-1 text-center"><div id="abmVoiceOrb" class="w-24 h-24 rounded-full bg-gradient-to-tr from-cyan-500 to-purple-600 flex items-center justify-center text-4xl shadow-2xl transition-all">👩</div><div><div id="abmVoiceState" class="text-sm font-extrabold text-white">💖 ১০০% ক্ষমতা প্রস্তুত!</div><div id="abmVoiceSub" class="text-[11px] text-gray-300 mt-0.5">চ্যানেল পোস্ট, প্রোমো কোড, ব্রডকাস্ট—যা বলবে তাই করবে</div></div><div id="abmVoiceLog" class="hidden w-full p-2.5 rounded-2xl bg-black/50 border border-white/10 text-left text-[11px] max-h-32 overflow-y-auto"></div><div id="abmConfirmBox" class="hidden w-full"></div><div class="w-full grid grid-cols-2 gap-2"><button id="abmStartCallBtn" class="py-2.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-cyan-400 text-black font-extrabold text-xs shadow-lg">📞 লাইভ কল</button><button id="abmHoldTalkBtn" class="py-2.5 rounded-2xl bg-gradient-to-r from-purple-500 to-pink-500 text-white font-extrabold text-xs shadow-lg select-none">🎙️ ধরে কথা বলুন</button><button id="abmForceSendBtn" class="hidden py-2.5 rounded-xl bg-amber-400 text-black font-extrabold text-xs">📤 এখনই পাঠান</button><button id="abmStopCallBtn" class="hidden py-2.5 rounded-xl bg-rose-500 text-white font-extrabold text-xs">🔴 কল কাটুন</button></div><div class="w-full flex gap-1.5 pt-1 border-t border-white/10"><input id="abmTextCmdInp" type="text" placeholder="অর্ডার দাও (যেমন: চ্যানেলে পোস্ট করো)..." class="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white focus:outline-none" /><button id="abmTextCmdBtn" class="px-3 py-2 rounded-xl bg-pink-500 text-white text-xs font-bold">পাঠান</button></div></div>');
+            VVPlugin.openModal("💖 " + AI_NAME + " (100% Full Power)", '<div class="flex flex-col items-center space-y-2.5 py-1 text-center"><div id="abmVoiceOrb" class="w-24 h-24 rounded-full bg-gradient-to-tr from-cyan-500 to-purple-600 flex items-center justify-center text-4xl shadow-2xl transition-all">👩</div><div><div id="abmVoiceState" class="text-sm font-extrabold text-white">💖 ১০০% ক্ষমতা প্রস্তুত!</div><div id="abmVoiceSub" class="text-[11px] text-gray-300 mt-0.5">গিফট, চ্যানেল পোস্ট, প্রোমো কোড—যা বলবে তাই করবে</div></div><div id="abmVoiceLog" class="hidden w-full p-2.5 rounded-2xl bg-black/50 border border-white/10 text-left text-[11px] max-h-32 overflow-y-auto"></div><div id="abmConfirmBox" class="hidden w-full"></div><div class="w-full grid grid-cols-2 gap-2"><button id="abmStartCallBtn" class="py-2.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-cyan-400 text-black font-extrabold text-xs shadow-lg">📞 লাইভ কল</button><button id="abmHoldTalkBtn" class="py-2.5 rounded-2xl bg-gradient-to-r from-purple-500 to-pink-500 text-white font-extrabold text-xs shadow-lg select-none">🎙️ ধরে কথা বলুন</button><button id="abmForceSendBtn" class="hidden py-2.5 rounded-xl bg-amber-400 text-black font-extrabold text-xs">📤 এখনই পাঠান</button><button id="abmStopCallBtn" class="hidden py-2.5 rounded-xl bg-rose-500 text-white font-extrabold text-xs">🔴 কল কাটুন</button></div><div class="w-full flex gap-1.5 pt-1 border-t border-white/10"><input id="abmTextCmdInp" type="text" placeholder="অর্ডার দাও (যেমন: টপ ১০ জনকে গিফট দাও)..." class="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white focus:outline-none" /><button id="abmTextCmdBtn" class="px-3 py-2 rounded-xl bg-pink-500 text-white text-xs font-bold">পাঠান</button></div></div>');
             document.getElementById("abmStartCallBtn").onclick = async () => { if (!(await initMic())) return; callActive = true; holdMode = false; document.getElementById("abmStartCallBtn").classList.add("hidden"); document.getElementById("abmHoldTalkBtn").classList.add("hidden"); document.getElementById("abmStopCallBtn").classList.remove("hidden"); document.getElementById("abmForceSendBtn").classList.remove("hidden"); startCycle(); };
             document.getElementById("abmStopCallBtn").onclick = () => stopCall(true);
             document.getElementById("abmForceSendBtn").onclick = () => { if (rec && rec.state === "recording") { spoken = true; try { rec.stop(); } catch {} } };
