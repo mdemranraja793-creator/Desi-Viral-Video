@@ -15,8 +15,8 @@ from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramF
 PLUGIN_META = {
     "id": "smart_db_matcher",
     "name": "🗄️ Smart DB Auto-Matcher",
-    "version": "1.7",
-    "description": "/missing <সাল> [hindi|bangla|series], /upgrade <সাল> (নতুন কোয়ালিটি যোগ), ওয়েব সিরিজ অল-এপিসোড ম্যাচিং, TMDB পোস্টার ও কুইক রিপ্লাই।",
+    "version": "1.8",
+    "description": "/missing <নাম বা সাল> [hindi|bangla|series], /upgrade <নাম বা সাল>, ওয়েব সিরিজ অল-এপিসোড, TMDB পোস্টার ও কুইক রিপ্লাই।",
     "default_enabled": True,
     "ui_slot": "profile_tools",
     "config_schema": [
@@ -69,7 +69,6 @@ def _extract_clean_movie_title(file_name: str, caption: str, year_hint: str = ""
     s = re.sub(r"\.[a-z0-9]{2,4}$", "", raw, flags=re.I)
     s = re.sub(r"[._|]+", " ", s)
     s = re.sub(r"@[A-Za-z0-9_]+", " ", s)
-    # Cut off everything after S01E01 or Season 1 so all episodes share 1 series title!
     m_se = re.search(r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|season\s*\d+|episode\s*\d+)\b", s)
     if m_se:
         s = s[:m_se.start()]
@@ -176,8 +175,9 @@ def _detect_requested_language(query: str) -> str:
     return ""
 
 def _parse_missing_filter(arg_text: str) -> tuple:
-    # Returns (year_str, filter_code) where filter_code in ("all", "hindi", "bangla", "english", "dual", "series")
-    s = (arg_text or "").strip().lower()
+    # Returns (year_str, filter_code, clean_movie_name)
+    raw = (arg_text or "").strip()
+    s = raw.lower()
     m_y = re.search(r"\b(19[89]\d|20[0-3]\d)\b", s)
     yr = m_y.group(1) if m_y else ""
     flt = "all"
@@ -191,7 +191,15 @@ def _parse_missing_filter(arg_text: str) -> tuple:
         flt = "dual"
     elif any(k in s for k in ("series", "সিরিজ", "web")):
         flt = "series"
-    return yr, flt
+
+    rem = raw
+    if yr:
+        rem = re.sub(rf"\b{re.escape(yr)}\b", " ", rem)
+    rem_no_flt = re.sub(r"(?i)\b(?:hindi|hin|bangla|bengali|english|eng|dual|series|web|movie|movies)\b|হিন্দি|বাংলা|ইংলিশ|সিরিজ", " ", rem)
+    rem_no_flt = re.sub(r"\s+", " ", rem_no_flt).strip()
+    rem_raw = re.sub(r"\s+", " ", rem).strip()
+    movie_name = rem_no_flt if len(rem_no_flt) >= 2 else (rem_raw if not yr and len(rem_raw) >= 2 and rem_raw.lower() not in ("hindi", "bangla", "bengali", "english", "dual", "series", "হিন্দি", "বাংলা", "সিরিজ") else "")
+    return yr, flt, movie_name
 
 def _matches_filter_code(file_name: str, caption: str, flt: str, detect_se_fn) -> bool:
     if not flt or flt == "all":
@@ -627,28 +635,23 @@ def setup(ctx):
         return files_data
 
     async def _pull_all_series_episodes(clean_title: str, base_files: list, db_chs: list) -> list:
-        # Check if any file looks like a web series episode; if so, pull ALL episodes of that series from channel_index!
         has_ep = any(_is_series_file(f.get("file_name", ""), f.get("caption", ""), detect_se_fn) for f in base_files)
         if not has_ep:
             return base_files
-
         kws = _extract_keywords(clean_title)
         if not kws:
             return base_files
-
         base_f = {"channel_id": {"$in": db_chs}} if db_chs else {}
         and_c = [{"search_text": {"$regex": re.escape(w), "$options": "i"}} for w in kws[:3]]
         try:
             more_docs = await index_col.find({**base_f, "$and": and_c}).limit(60).to_list(60)
         except Exception:
             return base_files
-
         merged = {(f["channel_id"], f["message_id"]): f for f in base_files}
         for m in more_docs:
             k = (m["channel_id"], m["message_id"])
             if k not in merged:
                 merged[k] = m
-
         all_docs = list(merged.values())
         def _ep_sort_key(m):
             s_num, e_num, _ = detect_se_fn(m.get("file_name", ""), m.get("caption", ""))
@@ -664,7 +667,109 @@ def setup(ctx):
         except Exception:
             return await index_col.find({**base_f, "search_text": {"$regex": rf"\b{re.escape(year_str)}\b"}}).sort("message_id", -1).limit(1000).to_list(1000)
 
-    # ---------------- 1) /missing <year> [hindi|bangla|series] ----------------
+    # ---------------- 1) DIRECT NAMED SEARCH FOR /missing <Movie Name> & /upgrade <Movie Name> ----------------
+    async def _start_named_missing_search(admin_uid: int, movie_name: str, yr: str, flt: str, reply_target=None, upgrade_only: bool = False):
+        _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
+        cfg = await ctx.get_settings()
+        db_chs = _get_configured_channel_ids(p_cfg)
+
+        wait_txt = f"🔍 <b>'{html.escape(movie_name)}'</b> ডাটাবেস চ্যানেল ও অ্যাপে খোঁজা হচ্ছে..."
+        wait_m = await (reply_target.reply(wait_txt, parse_mode="HTML") if reply_target else ctx.bot.send_message(admin_uid, wait_txt, parse_mode="HTML"))
+
+        search_q = f"{movie_name} {yr}".strip() if yr else movie_name
+        matches, req_lang = await _search_index_for_title(search_q, p_cfg, cfg)
+        if not matches and flt != "all":
+            matches, req_lang = await _search_index_for_title(f"{movie_name} {flt} {yr}".strip(), p_cfg, cfg)
+
+        try:
+            await wait_m.delete()
+        except Exception:
+            pass
+
+        if not matches:
+            await ctx.bot.send_message(admin_uid, f"❌ আপনার ডাটাবেস চ্যানেলের ইনডেক্সে <b>'{html.escape(movie_name)}'</b> নামে কোনো Video ফাইল পাওয়া যায়নি!", parse_mode="HTML")
+            return
+
+        full_docs = await _pull_all_series_episodes(movie_name, matches, db_chs)
+        filtered_docs = [m for m in full_docs if _matches_filter_code(m.get("file_name", ""), m.get("caption", ""), flt, detect_se_fn)] if flt != "all" else full_docs
+        flt_note = ""
+        if flt != "all" and not filtered_docs:
+            filtered_docs = full_docs
+            flt_note = f"\n⚠️ <i>সরাসরি '{flt.upper()}' ট্যাগ পাওয়া যায়নি—তাই পাওয়া সবগুলো ফাইল দেখানো হলো:</i>"
+
+        files_data = _serialize_matched_files(filtered_docs, max_items=35)
+
+        # Check if already uploaded in Mini App
+        kws = _extract_keywords(movie_name)
+        existing_vid = await ctx.videos_col.find_one({"$and": [{"title": {"$regex": re.escape(w), "$options": "i"}} for w in kws[:3]]}) if kws else None
+
+        if upgrade_only and not existing_vid:
+            await ctx.bot.send_message(admin_uid, f"ℹ️ <b>'{html.escape(movie_name)}'</b> এখনো অ্যাপে আপলোড করা নেই! এটি আপলোড করতে লিখুন: <code>/missing {html.escape(movie_name)}</code>", parse_mode="HTML")
+            return
+
+        tmdb_key = await _get_tmdb_key()
+        tmdb_info = await _lookup_tmdb_poster(movie_name, yr, tmdb_key)
+        display_title = tmdb_info.get("title") or (f"{movie_name} ({yr})" if yr else movie_name)
+        poster_url = tmdb_info.get("poster_url") or (existing_vid.get("thumbnail", "") if existing_vid else "")
+        rating = tmdb_info.get("rating") or 0
+
+        langs = ", ".join(dict.fromkeys(f["lang_badge"] for f in files_data if f.get("lang_badge")))
+        quals = " • ".join(dict.fromkeys(f["quality"] for f in files_data if f.get("quality"))) or "HD"
+        rate_str = f" • ⭐ {rating}" if rating else ""
+
+        fake_req_id = str(ObjectId())
+        is_up_mode = bool(upgrade_only and existing_vid)
+        match_doc = {
+            "req_id": fake_req_id,
+            "req_user_id": 0,
+            "req_user_name": f"Direct Search: {movie_name}",
+            "req_title": existing_vid["title"] if is_up_mode else display_title,
+            "req_lang": flt.title() if flt in ("hindi", "bangla", "english", "dual") else req_lang,
+            "is_upgrade": is_up_mode,
+            "upgrade_vid_id": str(existing_vid["_id"]) if existing_vid else "",
+            "missing_poster_url": poster_url,
+            "files": files_data,
+            "selected": list(range(len(files_data))),
+            "status": "pending"
+        }
+        await ctx.set_data("smart_db_matcher", f"match_{fake_req_id}", match_doc)
+
+        btns = []
+        if existing_vid and not upgrade_only:
+            # Offer BOTH: add to existing post OR upload as new post!
+            up_req_id = str(ObjectId())
+            up_doc = {**match_doc, "req_id": up_req_id, "is_upgrade": True, "upgrade_vid_id": str(existing_vid["_id"]), "req_title": existing_vid["title"]}
+            await ctx.set_data("smart_db_matcher", f"match_{up_req_id}", up_doc)
+            btns.append([InlineKeyboardButton(text=f"➕ আগের পোস্টে (#{existing_vid.get('serial_num',0):02d}) যোগ করুন", callback_data=f"dbm_open:{up_req_id}")])
+            btns.append([InlineKeyboardButton(text=f"🆕 নতুন পোস্ট হিসেবে যাচাই ও আপলোড ({len(files_data)} টি)", callback_data=f"dbm_open:{fake_req_id}")])
+            exists_note = f"\n💡 <b>অ্যাপে ইতিমধ্যেই আছে:</b> #{existing_vid.get('serial_num',0):02d} {html.escape(existing_vid.get('title', ''))}"
+        elif is_up_mode:
+            btns.append([InlineKeyboardButton(text=f"➕ বাছাই করে পুরোনো পোস্টে যোগ ({len(files_data)} টি)", callback_data=f"dbm_open:{fake_req_id}")])
+            exists_note = f"\n📌 <b>অ্যাপের পোস্ট:</b> #{existing_vid.get('serial_num',0):02d} {html.escape(existing_vid.get('title', ''))}"
+        else:
+            btns.append([InlineKeyboardButton(text=f"🔍 যাচাই ও আপলোড ({len(files_data)} টি)", callback_data=f"dbm_open:{fake_req_id}")])
+            exists_note = ""
+
+        btns.append([InlineKeyboardButton(text="❌ বন্ধ করুন", callback_data=f"dbm_ign:{fake_req_id}")])
+
+        cap = (
+            f"🎬 <b>{html.escape(display_title)}</b>{rate_str}\n"
+            f"📦 ডাটাবেসে পাওয়া গেছে: <b>{len(files_data)}টি Video ফাইল</b>\n"
+            f"🗣️ ভাষা: <b>{html.escape(langs or '❓ অজানা')}</b>\n"
+            f"🎞️ কোয়ালিটি: <code>{html.escape(quals)}</code>"
+            f"{exists_note}{flt_note}\n\n"
+            f"নিচ থেকে ১ ক্লিকে যাচাই ও আপলোড করুন 👇"
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=btns)
+        try:
+            if poster_url:
+                await ctx.bot.send_photo(admin_uid, photo=poster_url, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
+            else:
+                await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
+        except Exception:
+            await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
+
+    # ---------------- 2) YEAR-BASED /missing <year> [hindi|bangla|series] ----------------
     async def _build_missing_queue_for_year(admin_uid: int, year_str: str, flt: str = "all") -> list:
         _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
         db_chs = _get_configured_channel_ids(p_cfg)
@@ -698,23 +803,12 @@ def setup(ctx):
                 continue
             g["files"].sort(key=lambda x: ((x.get("quality_rank") or 9999), -(x.get("message_id") or 0)))
             queue.append({
-                "g_key": g_key,
-                "clean_title": g["clean_title"],
-                "year": year_str,
-                "flt": flt,
-                "raw_docs": g["files"][:35]
+                "g_key": g_key, "clean_title": g["clean_title"], "year": year_str, "flt": flt,
+                "files": _serialize_matched_files(g["files"][:35], max_items=35)
             })
 
-        # Strip raw heavy fields when saving queue to plugins_data, keep serialized files
-        save_q = [
-            {
-                "g_key": q["g_key"], "clean_title": q["clean_title"], "year": q["year"], "flt": q["flt"],
-                "files": _serialize_matched_files(q["raw_docs"], max_items=35)
-            }
-            for q in queue
-        ]
-        await ctx.set_data("smart_db_matcher", f"missing_q_{admin_uid}", save_q)
-        return save_q
+        await ctx.set_data("smart_db_matcher", f"missing_q_{admin_uid}", queue)
+        return queue
 
     async def _show_next_missing_movie(admin_uid: int):
         queue = await ctx.get_data("smart_db_matcher", f"missing_q_{admin_uid}", []) or []
@@ -742,18 +836,13 @@ def setup(ctx):
 
         fake_req_id = str(ObjectId())
         match_doc = {
-            "req_id": fake_req_id,
-            "req_user_id": 0,
+            "req_id": fake_req_id, "req_user_id": 0,
             "req_user_name": f"Missing {year_str}" + (f" [{flt}]" if flt != "all" else ""),
             "req_title": display_title,
             "req_lang": flt.title() if flt in ("hindi", "bangla", "english", "dual") else "",
-            "from_missing": True,
-            "missing_g_key": item["g_key"],
-            "missing_admin_uid": admin_uid,
-            "missing_poster_url": poster_url,
-            "files": files_data,
-            "selected": list(range(len(files_data))),
-            "status": "pending"
+            "from_missing": True, "missing_g_key": item["g_key"], "missing_admin_uid": admin_uid,
+            "missing_poster_url": poster_url, "files": files_data,
+            "selected": list(range(len(files_data))), "status": "pending"
         }
         await ctx.set_data("smart_db_matcher", f"match_{fake_req_id}", match_doc)
 
@@ -773,17 +862,12 @@ def setup(ctx):
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=f"🔍 যাচাই ও আপলোড ({len(files_data)} টি)", callback_data=f"dbm_open:{fake_req_id}")],
-            [
-                InlineKeyboardButton(text="⏭️ স্কিপ / লিস্ট থেকে সরান", callback_data=f"dbm_ms_skip:{fake_req_id}"),
-                InlineKeyboardButton(text="🛑 কিউ বন্ধ করুন", callback_data="dbm_ms_stop")
-            ]
+            [InlineKeyboardButton(text="⏭️ স্কিপ / লিস্ট থেকে সরান", callback_data=f"dbm_ms_skip:{fake_req_id}"), InlineKeyboardButton(text="🛑 কিউ বন্ধ করুন", callback_data="dbm_ms_stop")]
         ])
 
         try:
-            if poster_url:
-                await ctx.bot.send_photo(admin_uid, photo=poster_url, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
-            else:
-                await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
+            if poster_url: await ctx.bot.send_photo(admin_uid, photo=poster_url, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
+            else: await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
         except Exception:
             await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
 
@@ -792,10 +876,8 @@ def setup(ctx):
         wait_txt = f"🔍 <b>{year_str}{flt_txt} মিসিং মুভি/সিরিজ</b> খোঁজা হচ্ছে..."
         wait_m = await (reply_target.reply(wait_txt, parse_mode="HTML") if reply_target else ctx.bot.send_message(admin_uid, wait_txt, parse_mode="HTML"))
         queue = await _build_missing_queue_for_year(admin_uid, year_str, flt)
-        try:
-            await wait_m.delete()
-        except Exception:
-            pass
+        try: await wait_m.delete()
+        except Exception: pass
         if not queue:
             await ctx.bot.send_message(admin_uid, f"✅ <b>{year_str}{flt_txt}</b>-এর সব ইনডেক্সড মুভি ইতিমধ্যেই আপনার অ্যাপে আছে (বা কোনো ম্যাচ পাওয়া যায়নি)!", parse_mode="HTML")
             return
@@ -805,46 +887,40 @@ def setup(ctx):
 
     @ctx.bot_router.message(Command("missing"))
     async def cmd_missing_year(message: types.Message, command: CommandObject):
-        if message.from_user.id not in ctx.ADMIN_IDS:
+        if message.from_user.id not in ctx.ADMIN_IDS: return
+        yr, flt, movie_name = _parse_missing_filter(command.args or "")
+
+        # 1) Direct Movie/Series Name Search (e.g. /missing Ink Master Hindi)
+        if movie_name:
+            await _start_named_missing_search(message.from_user.id, movie_name, yr, flt, reply_target=message, upgrade_only=False)
             return
-        yr, flt = _parse_missing_filter(command.args or "")
-        if not yr:
-            cur_yr = datetime.now().year
-            kb = InlineKeyboardMarkup(inline_keyboard=[
-                [
-                    InlineKeyboardButton(text=f"📅 {cur_yr} (সব)", callback_data=f"dbm_ms_yr:{cur_yr}:all"),
-                    InlineKeyboardButton(text=f"📅 {cur_yr - 1} (সব)", callback_data=f"dbm_ms_yr:{cur_yr - 1}:all")
-                ],
-                [
-                    InlineKeyboardButton(text=f"🇮🇳 {cur_yr} Hindi", callback_data=f"dbm_ms_yr:{cur_yr}:hindi"),
-                    InlineKeyboardButton(text=f"🇧🇩 {cur_yr} Bangla", callback_data=f"dbm_ms_yr:{cur_yr}:bangla")
-                ],
-                [
-                    InlineKeyboardButton(text=f"🇮🇳 {cur_yr - 1} Hindi", callback_data=f"dbm_ms_yr:{cur_yr - 1}:hindi"),
-                    InlineKeyboardButton(text=f"🇧🇩 {cur_yr - 1} Bangla", callback_data=f"dbm_ms_yr:{cur_yr - 1}:bangla")
-                ],
-                [
-                    InlineKeyboardButton(text=f"📺 {cur_yr} Series", callback_data=f"dbm_ms_yr:{cur_yr}:series"),
-                    InlineKeyboardButton(text=f"📅 {cur_yr - 2} (সব)", callback_data=f"dbm_ms_yr:{cur_yr - 2}:all")
-                ]
-            ])
-            await message.reply(
-                "🗓️ <b>কোন সাল ও ভাষার মিসিং মুভি/সিরিজ দেখতে চান?</b>\n"
-                "বাটনে চাপ দিন অথবা লিখুন:\n"
-                "• <code>/missing 2024 hindi</code>\n"
-                "• <code>/missing 2024 bangla</code>\n"
-                "• <code>/missing 2024 series</code>",
-                parse_mode="HTML", reply_markup=kb
-            )
+
+        # 2) Year Queue (e.g. /missing 2024 or /missing 2024 hindi)
+        if yr:
+            await _start_missing_year_flow(message.from_user.id, yr, flt, reply_target=message)
             return
-        await _start_missing_year_flow(message.from_user.id, yr, flt, reply_target=message)
+
+        # 3) Empty /missing -> Show Quick Year & Language Menu
+        cur_yr = datetime.now().year
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"📅 {cur_yr} (সব)", callback_data=f"dbm_ms_yr:{cur_yr}:all"), InlineKeyboardButton(text=f"📅 {cur_yr - 1} (সব)", callback_data=f"dbm_ms_yr:{cur_yr - 1}:all")],
+            [InlineKeyboardButton(text=f"🇮🇳 {cur_yr} Hindi", callback_data=f"dbm_ms_yr:{cur_yr}:hindi"), InlineKeyboardButton(text=f"🇧🇩 {cur_yr} Bangla", callback_data=f"dbm_ms_yr:{cur_yr}:bangla")],
+            [InlineKeyboardButton(text=f"🇮🇳 {cur_yr - 1} Hindi", callback_data=f"dbm_ms_yr:{cur_yr - 1}:hindi"), InlineKeyboardButton(text=f"🇧🇩 {cur_yr - 1} Bangla", callback_data=f"dbm_ms_yr:{cur_yr - 1}:bangla")],
+            [InlineKeyboardButton(text=f"📺 {cur_yr} Series", callback_data=f"dbm_ms_yr:{cur_yr}:series"), InlineKeyboardButton(text=f"📅 {cur_yr - 2} (সব)", callback_data=f"dbm_ms_yr:{cur_yr - 2}:all")]
+        ])
+        await message.reply(
+            "🗓️ <b>মুভির নাম অথবা সাল লিখে সার্চ করুন:</b>\n\n"
+            "• নাম দিয়ে: <code>/missing Ink Master Hindi</code>\n"
+            "• সাল দিয়ে: <code>/missing 2024 hindi</code> বা <code>/missing 2024 bangla</code>\n\n"
+            "অথবা নিচের বাটন থেকে সাল বাছাই করুন 👇",
+            parse_mode="HTML", reply_markup=kb
+        )
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_ms_yr:"))
     async def cb_dbm_missing_year(call: types.CallbackQuery):
         if call.from_user.id not in ctx.ADMIN_IDS: return
         parts = call.data.split(":")
-        yr = parts[1]
-        flt = parts[2] if len(parts) > 2 else "all"
+        yr, flt = parts[1], (parts[2] if len(parts) > 2 else "all")
         await call.message.edit_text(f"🔍 <b>{yr} ({flt.upper()})</b> মিসিং মুভি খোঁজা হচ্ছে...", parse_mode="HTML")
         await call.answer()
         await _start_missing_year_flow(call.from_user.id, yr, flt)
@@ -861,10 +937,8 @@ def setup(ctx):
             if g_key not in skipped:
                 skipped.append(g_key)
                 await ctx.set_data("smart_db_matcher", "missing_skipped", skipped[-1000:])
-            queue = list(await ctx.get_data("smart_db_matcher", f"missing_q_{admin_uid}", []) or [])
-            queue = [q for q in queue if q.get("g_key") != g_key]
+            queue = [q for q in (await ctx.get_data("smart_db_matcher", f"missing_q_{admin_uid}", []) or []) if q.get("g_key") != g_key]
             await ctx.set_data("smart_db_matcher", f"missing_q_{admin_uid}", queue)
-
         await _safe_update_msg(call.message, "⏭️ স্কিপ করে লিস্ট থেকে সরানো হয়েছে। পরের মুভি আসছে...")
         await call.answer()
         await _show_next_missing_movie(admin_uid)
@@ -873,43 +947,34 @@ def setup(ctx):
     async def cb_dbm_missing_stop(call: types.CallbackQuery):
         if call.from_user.id not in ctx.ADMIN_IDS: return
         await ctx.set_data("smart_db_matcher", f"missing_q_{call.from_user.id}", [])
-        await _safe_update_msg(call.message, "🛑 মিসিং মুভি কিউ বন্ধ করা হয়েছে। আবার দেখতে <code>/missing 2024</code> লিখুন।")
+        await _safe_update_msg(call.message, "🛑 মিসিং মুভি কিউ বন্ধ করা হয়েছে।")
         await call.answer()
 
-    # ---------------- 2) /upgrade <year> (NEW QUALITY / LANGUAGE HUNTER) ----------------
+    # ---------------- 3) /upgrade <name or year> ----------------
     async def _build_upgrade_queue_for_year(admin_uid: int, year_str: str) -> list:
         _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
         db_chs = _get_configured_channel_ids(p_cfg)
         docs = await _fetch_year_docs(year_str, db_chs)
-        if not docs:
-            return []
+        if not docs: return []
 
         live_docs = await ctx.videos_col.find({}, {"serial_num": 1, "title": 1, "parts": 1, "thumbnail": 1, "content_type": 1}).to_list(4000)
-        live_list = [
-            {"doc": d, "norm": _normalize_text(d.get("title", ""))}
-            for d in live_docs if d.get("title")
-        ]
+        live_list = [{"doc": d, "norm": _normalize_text(d.get("title", ""))} for d in live_docs if d.get("title")]
         skipped_up = set(await ctx.get_data("smart_db_matcher", "upgrade_skipped", []) or [])
 
         groups = {}
         for m in docs:
             clean_t, g_key = _extract_clean_movie_title(m.get("file_name", ""), m.get("caption", ""), year_str)
-            if g_key in skipped_up:
-                continue
-            if g_key not in groups:
-                groups[g_key] = {"clean_title": clean_t, "g_key": g_key, "files": []}
-            if len(groups[g_key]["files"]) < 20:
-                groups[g_key]["files"].append(m)
+            if g_key in skipped_up: continue
+            if g_key not in groups: groups[g_key] = {"clean_title": clean_t, "g_key": g_key, "files": []}
+            if len(groups[g_key]["files"]) < 20: groups[g_key]["files"].append(m)
 
         queue = []
         for g_key, g in groups.items():
             kws = _extract_keywords(g["clean_title"])
-            if not kws:
-                continue
+            if not kws: continue
             check_kws = kws[:3]
             matched_live = next((lv["doc"] for lv in live_list if all(w in lv["norm"] for w in check_kws)), None)
-            if not matched_live:
-                continue  # Not in Mini App -> belongs to /missing, not /upgrade!
+            if not matched_live: continue
 
             existing_parts = matched_live.get("parts") or []
             existing_quals = {str(p.get("quality") or "").strip().lower() for p in existing_parts if p.get("quality")}
@@ -919,29 +984,19 @@ def setup(ctx):
 
             new_upgrade_files = []
             for m in g["files"]:
-                if str(m.get("file_id") or "") in existing_fids:
+                if str(m.get("file_id") or "") in existing_fids or round(float(m.get("file_size") or 0), 1) in existing_sizes:
                     continue
-                if round(float(m.get("file_size") or 0), 1) in existing_sizes:
-                    continue
-                mq = str(m.get("quality") or "").strip().lower()
-                mr = int(m.get("quality_rank") or 0)
-                # Include if quality is new OR higher resolution than what's currently in Mini App!
+                mq, mr = str(m.get("quality") or "").strip().lower(), int(m.get("quality_rank") or 0)
                 if (mq and mq not in existing_quals) or (mr > max_existing_rank):
                     new_upgrade_files.append(m)
-
-            if not new_upgrade_files:
-                continue
+            if not new_upgrade_files: continue
 
             new_upgrade_files.sort(key=lambda x: ((x.get("quality_rank") or 9999), -(x.get("message_id") or 0)), reverse=True)
             queue.append({
-                "g_key": g_key,
-                "target_vid_id": str(matched_live["_id"]),
-                "target_serial": matched_live.get("serial_num", 0),
-                "target_title": matched_live.get("title", g["clean_title"]),
-                "target_thumb": matched_live.get("thumbnail", ""),
-                "existing_summary": " • ".join(p.get("title", "") for p in existing_parts[:5]),
-                "year": year_str,
-                "files": _serialize_matched_files(new_upgrade_files, max_items=12)
+                "g_key": g_key, "target_vid_id": str(matched_live["_id"]),
+                "target_serial": matched_live.get("serial_num", 0), "target_title": matched_live.get("title", g["clean_title"]),
+                "target_thumb": matched_live.get("thumbnail", ""), "existing_summary": " • ".join(p.get("title", "") for p in existing_parts[:5]),
+                "year": year_str, "files": _serialize_matched_files(new_upgrade_files, max_items=12)
             })
 
         await ctx.set_data("smart_db_matcher", f"upgrade_q_{admin_uid}", queue)
@@ -953,24 +1008,13 @@ def setup(ctx):
             await ctx.bot.send_message(admin_uid, "✅ <b>এই সালের আর কোনো কোয়ালিটি আপগ্রেড বাকি নেই!</b>", parse_mode="HTML")
             return
 
-        item = queue[0]
-        total_left = len(queue)
+        item, total_left, fake_req_id = queue[0], len(queue), str(ObjectId())
         files_data = item["files"]
-        fake_req_id = str(ObjectId())
-
         match_doc = {
-            "req_id": fake_req_id,
-            "req_user_id": 0,
-            "req_user_name": f"Upgrade #{item['target_serial']:02d}",
-            "req_title": item["target_title"],
-            "req_lang": "",
-            "is_upgrade": True,
-            "upgrade_vid_id": item["target_vid_id"],
-            "upgrade_g_key": item["g_key"],
-            "upgrade_admin_uid": admin_uid,
-            "files": files_data,
-            "selected": list(range(len(files_data))),
-            "status": "pending"
+            "req_id": fake_req_id, "req_user_id": 0, "req_user_name": f"Upgrade #{item['target_serial']:02d}",
+            "req_title": item["target_title"], "req_lang": "", "is_upgrade": True,
+            "upgrade_vid_id": item["target_vid_id"], "upgrade_g_key": item["g_key"], "upgrade_admin_uid": admin_uid,
+            "files": files_data, "selected": list(range(len(files_data))), "status": "pending"
         }
         await ctx.set_data("smart_db_matcher", f"match_{fake_req_id}", match_doc)
 
@@ -978,58 +1022,48 @@ def setup(ctx):
         cap = (
             f"🎞️ <b>কোয়ালিটি আপগ্রেড পাওয়া গেছে! (বাকি: {total_left} টি)</b>\n\n"
             f"🎬 <b>#{item['target_serial']:02d} {html.escape(item['target_title'])}</b>\n"
-            f"📌 অ্যাপে বর্তমানে আছে: <code>{html.escape(item['existing_summary'] or '1 File')}</code>\n"
-            f"✨ ডাটাবেসে নতুন পাওয়া গেছে: <b>{html.escape(new_info)}</b>\n\n"
+            f"📌 অ্যাপে আছে: <code>{html.escape(item['existing_summary'] or '1 File')}</code>\n"
+            f"✨ নতুন পাওয়া গেছে: <b>{html.escape(new_info)}</b>\n\n"
             f"কনফার্ম করলে পুরোনো পোস্টেই নতুন কোয়ালিটি যুক্ত হবে 👇"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=f"➕ বাছাই করে পুরোনো পোস্টে যোগ ({len(files_data)} টি)", callback_data=f"dbm_open:{fake_req_id}")],
-            [
-                InlineKeyboardButton(text="⏭️ স্কিপ / সরান", callback_data=f"dbm_up_skip:{fake_req_id}"),
-                InlineKeyboardButton(text="🛑 বন্ধ করুন", callback_data="dbm_up_stop")
-            ]
+            [InlineKeyboardButton(text="⏭️ স্কিপ / সরান", callback_data=f"dbm_up_skip:{fake_req_id}"), InlineKeyboardButton(text="🛑 বন্ধ করুন", callback_data="dbm_up_stop")]
         ])
         p_url = item.get("target_thumb") or ""
         try:
-            if p_url:
-                await ctx.bot.send_photo(admin_uid, photo=p_url, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
-            else:
-                await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
+            if p_url: await ctx.bot.send_photo(admin_uid, photo=p_url, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
+            else: await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
         except Exception:
             await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
 
     async def _start_upgrade_year_flow(admin_uid: int, year_str: str, reply_target=None):
-        wait_txt = f"🎞️ <b>{year_str} সালের মুভিগুলোতে</b> নতুন কোনো কোয়ালিটি বা ভাষা পাওয়া যায় কি না চেক হচ্ছে..."
+        wait_txt = f"🎞️ <b>{year_str} সালের মুভিগুলোতে</b> নতুন কোয়ালিটি বা ভাষা পাওয়া যায় কি না চেক হচ্ছে..."
         wait_m = await (reply_target.reply(wait_txt, parse_mode="HTML") if reply_target else ctx.bot.send_message(admin_uid, wait_txt, parse_mode="HTML"))
         queue = await _build_upgrade_queue_for_year(admin_uid, year_str)
-        try:
-            await wait_m.delete()
-        except Exception:
-            pass
+        try: await wait_m.delete()
+        except Exception: pass
         if not queue:
-            await ctx.bot.send_message(admin_uid, f"✅ <b>{year_str} সালের</b> অ্যাপে থাকা মুভিগুলোতে আপাতত নতুন কোনো কোয়ালিটি আপগ্রেড পাওয়া যায়নি!", parse_mode="HTML")
+            await ctx.bot.send_message(admin_uid, f"✅ <b>{year_str} সালের</b> অ্যাপে থাকা মুভিগুলোতে নতুন কোনো কোয়ালিটি আপগ্রেড পাওয়া যায়নি!", parse_mode="HTML")
             return
         await _show_next_upgrade_movie(admin_uid)
 
     @ctx.bot_router.message(Command("upgrade"))
     async def cmd_upgrade_year(message: types.Message, command: CommandObject):
         if message.from_user.id not in ctx.ADMIN_IDS: return
-        yr, _ = _parse_missing_filter(command.args or "")
-        if not yr:
-            cur_yr = datetime.now().year
-            kb = InlineKeyboardMarkup(inline_keyboard=[
-                [
-                    InlineKeyboardButton(text=f"🎞️ {cur_yr}", callback_data=f"dbm_up_yr:{cur_yr}"),
-                    InlineKeyboardButton(text=f"🎞️ {cur_yr - 1}", callback_data=f"dbm_up_yr:{cur_yr - 1}")
-                ],
-                [
-                    InlineKeyboardButton(text=f"🎞️ {cur_yr - 2}", callback_data=f"dbm_up_yr:{cur_yr - 2}"),
-                    InlineKeyboardButton(text=f"🎞️ {cur_yr - 3}", callback_data=f"dbm_up_yr:{cur_yr - 3}")
-                ]
-            ])
-            await message.reply("🎞️ <b>কোন সালের মুভিতে নতুন কোয়ালিটি (`1080p`/`4K`) খুঁজবেন?</b>\nনিচে চাপুন অথবা লিখুন: <code>/upgrade 2024</code>", parse_mode="HTML", reply_markup=kb)
+        yr, flt, movie_name = _parse_missing_filter(command.args or "")
+        if movie_name:
+            await _start_named_missing_search(message.from_user.id, movie_name, yr, flt, reply_target=message, upgrade_only=True)
             return
-        await _start_upgrade_year_flow(message.from_user.id, yr, reply_target=message)
+        if yr:
+            await _start_upgrade_year_flow(message.from_user.id, yr, reply_target=message)
+            return
+        cur_yr = datetime.now().year
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"🎞️ {cur_yr}", callback_data=f"dbm_up_yr:{cur_yr}"), InlineKeyboardButton(text=f"🎞️ {cur_yr - 1}", callback_data=f"dbm_up_yr:{cur_yr - 1}")],
+            [InlineKeyboardButton(text=f"🎞️ {cur_yr - 2}", callback_data=f"dbm_up_yr:{cur_yr - 2}"), InlineKeyboardButton(text=f"🎞️ {cur_yr - 3}", callback_data=f"dbm_up_yr:{cur_yr - 3}")]
+        ])
+        await message.reply("🎞️ <b>কোন মুভি বা সালের নতুন কোয়ালিটি খুঁজবেন?</b>\n• নাম দিয়ে: <code>/upgrade Pushpa 2</code>\n• সাল দিয়ে: <code>/upgrade 2024</code>", parse_mode="HTML", reply_markup=kb)
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_up_yr:"))
     async def cb_dbm_upgrade_yr(call: types.CallbackQuery):
@@ -1051,8 +1085,7 @@ def setup(ctx):
             if g_key not in skipped:
                 skipped.append(g_key)
                 await ctx.set_data("smart_db_matcher", "upgrade_skipped", skipped[-1000:])
-            queue = list(await ctx.get_data("smart_db_matcher", f"upgrade_q_{admin_uid}", []) or [])
-            queue = [q for q in queue if q.get("g_key") != g_key]
+            queue = [q for q in (await ctx.get_data("smart_db_matcher", f"upgrade_q_{admin_uid}", []) or []) if q.get("g_key") != g_key]
             await ctx.set_data("smart_db_matcher", f"upgrade_q_{admin_uid}", queue)
         await _safe_update_msg(call.message, "⏭️ আপগ্রেড স্কিপ করা হয়েছে। পরের মুভি আসছে...")
         await call.answer()
@@ -1068,12 +1101,10 @@ def setup(ctx):
     # ---------------- ADMIN QUICK REPLY & CUSTOM REPLY HANDLERS ----------------
     async def _get_req_meta(req_id: str) -> dict:
         meta = await ctx.get_data("smart_db_matcher", f"reqmeta_{req_id}")
-        if isinstance(meta, dict) and meta.get("user_id"):
-            return meta
+        if isinstance(meta, dict) and meta.get("user_id"): return meta
         if ObjectId.is_valid(req_id):
             doc = await requests_col.find_one({"_id": ObjectId(req_id)})
-            if doc:
-                return {"user_id": doc.get("user_id"), "name": doc.get("name", "User"), "title": doc.get("title", "")}
+            if doc: return {"user_id": doc.get("user_id"), "name": doc.get("name", "User"), "title": doc.get("title", "")}
         return {}
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_rep:"))
@@ -1103,8 +1134,7 @@ def setup(ctx):
             await call.answer(); return
         meta = await _get_req_meta(req_id)
         target_uid, req_title = meta.get("user_id"), str(meta.get("title") or "মুভিটি")
-        if not target_uid:
-            await call.answer("⚠️ ইউজার পাওয়া যায়নি!", show_alert=True); return
+        if not target_uid: await call.answer("⚠️ ইউজার পাওয়া যায়নি!", show_alert=True); return
         if mode == "custom":
             await state.set_state(DbMatcherState.waiting_admin_reply)
             await state.update_data(reply_uid=int(target_uid), reply_title=req_title, reply_req_id=req_id)
@@ -1313,7 +1343,7 @@ def setup(ctx):
             await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
         if ObjectId.is_valid(req_id):
             await requests_col.delete_one({"_id": ObjectId(req_id)})
-        await _safe_update_msg(call.message, "🗑️ রিকোয়েস্টটি বাতিল ও রিমুভ করা হয়েছে।")
+        await _safe_update_msg(call.message, "🗑️ বাতিল ও রিমুভ করা হয়েছে।")
         await call.answer()
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_go:"))
@@ -1357,7 +1387,6 @@ def setup(ctx):
         if not copied_parts:
             await call.message.answer("❌ ফাইলগুলো কপি করা যায়নি!"); return
 
-        # DIRECT UPGRADE PATH -> Append straight into existing Mini App video & advance queue!
         if match_doc.get("is_upgrade"):
             target_vid_id = match_doc.get("upgrade_vid_id")
             vid = await ctx.videos_col.find_one({"_id": ObjectId(target_vid_id)}) if ObjectId.is_valid(str(target_vid_id)) else None
@@ -1393,17 +1422,19 @@ def setup(ctx):
             match_doc["status"] = "done"
             await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
 
-            u_uid = match_doc.get("upgrade_admin_uid") or call.from_user.id
+            u_uid = match_doc.get("upgrade_admin_uid")
             g_key = match_doc.get("upgrade_g_key", "")
-            u_q = [q for q in (await ctx.get_data("smart_db_matcher", f"upgrade_q_{u_uid}", []) or []) if q.get("g_key") != g_key]
-            await ctx.set_data("smart_db_matcher", f"upgrade_q_{u_uid}", u_q)
+            if u_uid:
+                u_q = [q for q in (await ctx.get_data("smart_db_matcher", f"upgrade_q_{u_uid}", []) or []) if q.get("g_key") != g_key]
+                await ctx.set_data("smart_db_matcher", f"upgrade_q_{u_uid}", u_q)
 
             await call.message.answer(
                 f"✅ <b>কোয়ালিটি আপগ্রেড সম্পন্ন!</b>\n🎬 <b>#{vid.get('serial_num', 0):02d} {html.escape(vid.get('title', ''))}</b>\n➕ যুক্ত হয়েছে: <b>{html.escape(', '.join(added_lbls))}</b>",
                 parse_mode="HTML"
             )
-            await asyncio.sleep(0.8)
-            await _show_next_upgrade_movie(int(u_uid))
+            if u_uid:
+                await asyncio.sleep(0.8)
+                await _show_next_upgrade_movie(int(u_uid))
             return
 
         lang_summary = sel_langs[0] if len(sel_langs) == 1 else (" / ".join(sel_langs[:2]) if sel_langs else "")
