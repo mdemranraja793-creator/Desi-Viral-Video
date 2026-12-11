@@ -15,9 +15,9 @@ except ImportError:
 
 PLUGIN_META = {
     "id": "ai_bot_master",
-    "name": "🎙️ Jarvis v5.5 (Safe Confirm, Profile Promo & Smart Gift)",
-    "version": "5.5",
-    "description": "কয়েন/VIP/প্রোমো/পোস্টে আগে হিসাব দেখিয়ে কনফার্ম নেয়, হেডার না ভেঙে প্রোফাইলে প্রোমো রিডিম দেখায়, স্থায়ী মেমরি ও DM মুভি লিংক।",
+    "name": "🎙️ Jarvis v5.6 (Full Control, Promo Fix & Fraud Guard)",
+    "version": "5.6",
+    "description": "সঠিক #profileView প্রোমো বক্স, Jarvis থেকে /missing <সাল>, ফেক-রেফার চেক, কয়েন/VIP/পোস্ট কনফার্ম, স্থায়ী মেমরি ও DM মুভি লিংক।",
     "default_enabled": True,
     "ui_slot": "header",
     "config_schema": [
@@ -126,7 +126,7 @@ async def _transcribe_audio_with_ai(audio_bytes: bytes, mime_type: str, cfg: dic
     groq_keys = [str(k).strip() for k in (cfg.get("groq_api_keys") or []) if str(k).strip() and k != "__gemini_fallback__"]
     if groq_keys:
         ext = "ogg" if "ogg" in mime_type else ("mp4" if "mp4" in mime_type else "webm")
-        bn_prompt = "বাংলাদেশে কথা হচ্ছে। গিফট, কয়েন, ভিআইপি, ইউজার, চ্যানেল, পোস্ট, ব্রডকাস্ট, প্রোমো কোড, সুমি।"
+        bn_prompt = "বাংলাদেশে কথা হচ্ছে। গিফট, কয়েন, ভিআইপি, ইউজার, চ্যানেল, পোস্ট, ব্রডকাস্ট, প্রোমো কোড, মিসিং মুভি, সুমি।"
         async with httpx.AsyncClient(timeout=15.0) as client:
             for key in groq_keys[:2]:
                 for w_mdl in ("whisper-large-v3", "whisper-large-v3-turbo"):
@@ -296,8 +296,10 @@ def setup(ctx):
             u_upd["$set"] = {"vip_until": base + timedelta(days=vdays)}
         if u_upd: await ctx.users_col.update_one({"user_id": uid}, u_upd)
         _clear_user_cache(uid)
+        fresh_u = await ctx.users_col.find_one({"user_id": uid}) or {}
+        is_vip_now = bool(fresh_u.get("vip_until") and fresh_u["vip_until"].replace(tzinfo=timezone.utc) > now)
         parts_msg = ([f"{coins} কয়েন"] if coins > 0 else []) + ([f"{vdays} দিনের VIP"] if vdays > 0 else [])
-        return {"ok": True, "msg": f"🎉 অভিনন্দন! আপনি {' ও '.join(parts_msg) or 'বোনাস'} পেয়েছেন!"}
+        return {"ok": True, "coins": int(fresh_u.get("coins") or 0), "is_vip": is_vip_now, "msg": f"🎉 অভিনন্দন! আপনি {' ও '.join(parts_msg) or 'বোনাস'} পেয়েছেন!"}
 
     # ---------------- 2) CHANNEL DISCOVERY + SAFE CONFIRMATION TOOLS ----------------
     async def _discover_channels(cfg: dict) -> list:
@@ -353,7 +355,7 @@ def setup(ctx):
             if cnt == 0: return "ওই শর্তে ডাটাবেসে কোনো আইটেম পাওয়া যায়নি।", None, False
             cid = secrets.token_hex(4)
             _PENDING_CONFIRMS[cid] = {"action": "dyn_write", "cname": cname, "op": op, "filter": flt, "update": upd}
-            return f"সোনা, {cname}-এর {cnt}টি ডাটায় পরিবর্তন ({op}) করতে চাচ্ছি। আগে কনফার্ম করো?", (cid, f"✅ হ্যাঁ, {cnt}টিতে দিন"), False
+            return f"বস, {cname}-এর {cnt}টি ডাটায় পরিবর্তন ({op}) করতে চাচ্ছি। আগে কনফার্ম করবেন?", (cid, f"✅ হ্যাঁ, {cnt}টিতে দিন"), False
 
         if op == "update_one":
             if not flt and cname != "settings": return "কোন ডাটা আপডেট করব তার filter দাও।", None, False
@@ -382,6 +384,42 @@ def setup(ctx):
         lbl = main_ns.get("hour_ampm_label") or (lambda h: f"{h}:00")
         ts = ", ".join(f"'{s['query']}' ({s.get('count', 1)})" for s in await silent_col.find().sort("count", -1).limit(3).to_list(3)) or "নেই"
         return f"লাইভ {lv} জন, ২৪ঘ অ্যাক্টিভ {a24} (মোট {tu})। আজ আনলক: Monetag {td.get('monetag',0)}, Direct {td.get('direct',0)}, Coin {td.get('coin',0)}। পিক সময় {lbl(int(bh))}, High-CPM {lbl(int(bc))}। না পাওয়া সার্চ: {ts}। পেন্ডিং Withdraw {await withdraw_col.count_documents({'status': 'pending'})}টি।"
+
+    async def _run_fraud_check(target_uid: int = 0) -> str:
+        if target_uid > 0:
+            u = await ctx.users_col.find_one({"user_id": target_uid})
+            if not u: return f"ইউজার {target_uid} খুঁজে পাইনি।"
+            refs = await ctx.users_col.find({"referred_by": target_uid}, {"is_blocked": 1, "last_ip": 1, "last_active": 1, "created_at": 1}).to_list(100)
+            tot_r = len(refs)
+            if tot_r == 0: return f"ইউজার {u.get('name')} ({target_uid})-এর কোনো রেফার নেই।"
+            blocked_r = sum(1 for r in refs if r.get("is_blocked"))
+            same_ip_r = sum(1 for r in refs if u.get("last_ip") and r.get("last_ip") == u.get("last_ip"))
+            risk = "🔴 HIGH RISK" if (blocked_r >= tot_r * 0.5 or same_ip_r >= 2) else "🟢 SAFE"
+            return f"{risk}: {u.get('name')} ({target_uid}) — মোট রেফার {tot_r}, ব্লকড/ফেক {blocked_r}, একই IP {same_ip_r}।"
+
+        p_ws = await withdraw_col.find({"status": "pending"}).sort("created_at", -1).limit(5).to_list(5)
+        if not p_ws:
+            top_r = await ctx.users_col.find({"total_refs": {"$gte": 3}}).sort("total_refs", -1).limit(5).to_list(5)
+            if not top_r: return "এই মুহূর্তে কোনো পেন্ডিং Withdraw বা সন্দেহজনক রেফার নেই।"
+            lines = []
+            for u in top_r:
+                refs = await ctx.users_col.find({"referred_by": u["user_id"]}, {"is_blocked": 1, "last_ip": 1}).to_list(100)
+                blk = sum(1 for r in refs if r.get("is_blocked"))
+                sip = sum(1 for r in refs if u.get("last_ip") and r.get("last_ip") == u.get("last_ip"))
+                tag = "⚠️ সন্দেহজনক" if (blk >= max(2, len(refs) * 0.5) or sip >= 2) else "✅ ঠিক"
+                lines.append(f"{u.get('name')} ({u['user_id']}): {len(refs)} রেফার, {blk} ব্লক, {sip} সেম-IP [{tag}]")
+            return "টপ রেফারার চেক: " + " | ".join(lines)
+
+        lines = []
+        for w in p_ws:
+            uid = w["user_id"]
+            u = await ctx.users_col.find_one({"user_id": uid}) or {}
+            refs = await ctx.users_col.find({"referred_by": uid}, {"is_blocked": 1, "last_ip": 1}).to_list(100)
+            blk = sum(1 for r in refs if r.get("is_blocked"))
+            sip = sum(1 for r in refs if u.get("last_ip") and r.get("last_ip") == u.get("last_ip"))
+            tag = "🔴 ঝুঁকিপূর্ণ" if (blk >= max(2, len(refs) * 0.5) or sip >= 2) else "🟢 সেফ"
+            lines.append(f"{w.get('name')} ({w.get('amount_bdt')}৳): {len(refs)} রেফার, {blk} ব্লক, {sip} সেম-IP [{tag}]")
+        return "পেন্ডিং Withdraw অডিট: " + " | ".join(lines)
 
     async def _run_confirmed_action(p: dict) -> str:
         act = p.get("action")
@@ -452,6 +490,23 @@ def setup(ctx):
         return {"ok": True, "reply": rep, "audio_base64": base64.b64encode(mp3).decode("ascii") if mp3 else ""}
 
     async def _run_special_tool(act: str, cmd: dict, admin_uid: int, cfg: dict) -> tuple:
+        if act == "missing_year":
+            yr = re.sub(r"[^0-9]", "", str(cmd.get("year") or ""))[:4]
+            if len(yr) != 4:
+                return "ASK_BOSS: কোন সালের মিসিং মুভি দেখবে? (যেমন: ২০২৪ বা ২০২৫)", None, False
+            loaded = main_ns.get("LOADED_PLUGINS") or {}
+            if "smart_db_matcher" not in loaded:
+                return "Smart DB Matcher প্লাগইন চালু নেই।", None, False
+            dbm_mod = loaded["smart_db_matcher"]["module"]
+            fn = getattr(dbm_mod.setup, "_start_missing_year", None)
+            if callable(fn):
+                asyncio.create_task(fn(admin_uid, yr))
+                return f"{yr} সালের মিসিং মুভির কিউ আপনার টেলিগ্রাম বটে পাঠিয়ে দিয়েছি বস!", None, True
+            return "Smart DB Matcher আপডেট করুন (v1.6)।", None, False
+
+        if act == "fraud_check":
+            return await _run_fraud_check(int(cmd.get("user_id") or 0)), None, False
+
         if act == "gift_users":
             coins, vdays = int(cmd.get("coins") or 0), int(cmd.get("vip_days") or 0)
             if coins <= 0 and vdays <= 0:
@@ -485,7 +540,6 @@ def setup(ctx):
             gift_txt = " ও ".join(gift_parts)
             total_cost_txt = f" (মোট {coins * len(uids)} কয়েন)" if coins > 0 else ""
 
-            # ALWAYS ask confirmation with exact names/IDs & total cost BEFORE giving any coins/VIP!
             cid = secrets.token_hex(4)
             _PENDING_CONFIRMS[cid] = {"action": "gift_users", "uids": uids, "coins": coins, "vdays": vdays, "reason": reason, "notify": bool(cmd.get("notify", True)), "gift_txt": gift_txt}
             preview_lines = "\n".join(f"• {t.get('name', 'User')} ({t['user_id']})" for t in targets[:8]) + (f"\n... ও আরও {len(targets)-8} জন" if len(targets) > 8 else "")
@@ -626,6 +680,8 @@ def setup(ctx):
             "3) NEVER pretend you already sent/posted something in action='chat' if no tool ran.\n"
             "4) In emotional/casual talk, be genuinely warm, loving, comforting in natural Bangladeshi Bengali.\n"
             "TOOLS (Output ONLY 1 JSON per step):\n"
+            "- missing_year: {\"action\":\"missing_year\",\"year\":\"2024\"} -> show missing movies of that year from DB channel index with TMDB posters 1-by-1!\n"
+            "- fraud_check: {\"action\":\"fraud_check\",\"user_id\":0} -> audit fake/blocked/same-IP referrals on pending withdraws or top referrers!\n"
             "- gift_users: {\"action\":\"gift_users\",\"criteria\":\"most_active|most_refs|most_unlocked|top_coins\",\"hours\":48,\"limit\":10,\"user_ids\":[],\"coins\":0,\"vip_days\":0,\"reason\":\"...\",\"notify\":true}\n"
             "- post_to_channel: {\"action\":\"post_to_channel\",\"text\":\"HTML post\",\"channel\":\"optional @id\",\"button_text\":\"🎬 অ্যাপ ওপেন করুন\",\"add_button\":true}\n"
             "- broadcast: {\"action\":\"broadcast\",\"text\":\"HTML message\"}\n"
@@ -817,39 +873,38 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
     is_adm = user_doc.get("user_id") in getattr(get_client_widget, "_admin_ids", [])
     en_voice, en_cards, en_promo = bool(p_cfg.get("enable_live_voice", True)) and is_adm, bool(p_cfg.get("enable_chat_cards", True)), bool(p_cfg.get("enable_promo_system", True))
     ai_name = str(cfg.get("ai_bot_name") or "সুমি")
-    # Clean header: NO promo button in header so layout never breaks or shakes!
     header_html = '<button id="abmLiveVoiceHeaderBtn" class="px-2.5 py-1 rounded-full bg-gradient-to-r from-pink-500/25 to-purple-500/25 border border-pink-400/50 text-[11px] font-extrabold text-pink-200 active:scale-95 transition">🎙️ Live</button>' if en_voice else ""
     js_tpl = """
     (function(){
       const EN_CARDS = __EN_CARDS__, EN_VOICE = __EN_VOICE__, EN_PROMO = __EN_PROMO__, AI_NAME = __AI_NAME__;
-      if (EN_PROMO && typeof window.openProfileModal === "function") {
-        const _opm = window.openProfileModal;
-        window.openProfileModal = async function() {
-          const r = await _opm.apply(this, arguments);
-          setTimeout(() => {
-            const pm = document.getElementById("profileModal");
-            if (!pm || pm.querySelector("#abmProfilePromoBox")) return;
-            const host = pm.querySelector(".space-y-3, .space-y-4, .p-4, .p-5") || pm.firstElementChild;
-            if (!host) return;
-            const box = document.createElement("div");
-            box.id = "abmProfilePromoBox";
-            box.className = "mt-3 p-3 rounded-2xl bg-amber-500/10 border border-amber-400/35 space-y-2";
-            box.innerHTML = '<div class="text-xs font-extrabold text-amber-200">🎁 প্রোমো কোড ব্যবহার করুন</div><div class="flex gap-2"><input id="abmPromoInp" type="text" placeholder="কোড লিখুন..." class="flex-1 min-w-0 px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white uppercase font-bold focus:outline-none" /><button id="abmPromoGo" class="px-3 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-black text-xs font-extrabold shrink-0">রিডিম</button></div>';
-            host.appendChild(box);
-            box.querySelector("#abmPromoGo").onclick = async () => {
-              const btn = box.querySelector("#abmPromoGo"), code = box.querySelector("#abmPromoInp").value.trim();
-              if (!code) return VVPlugin.showToast("কোড লিখুন!", "error");
-              btn.disabled = true;
-              try {
-                const res = await VVPlugin.api("/api/p/ai_bot_master/redeem-promo", "POST", { initData: window.Telegram.WebApp.initData, code });
-                VVPlugin.showToast(res.msg, "success"); box.querySelector("#abmPromoInp").value = "";
-                if (typeof refreshUserProfile === "function") refreshUserProfile();
-              } catch (e) { VVPlugin.showToast(e.message, "error"); }
-              btn.disabled = false;
-            };
-          }, 120);
-          return r;
-        };
+      if (EN_PROMO) {
+        const profSlot = document.getElementById("plugin-slot-profile_tools");
+        if (profSlot && !document.getElementById("abmProfilePromoBox")) {
+          const box = document.createElement("div");
+          box.id = "abmProfilePromoBox";
+          box.className = "p-3.5 rounded-2xl bg-amber-500/10 border border-amber-400/35 space-y-2";
+          box.innerHTML = '<div class="text-xs font-extrabold text-amber-200">🎁 প্রোমো কোড ব্যবহার করুন</div><div class="flex gap-2"><input id="abmPromoInp" type="text" placeholder="কোড লিখুন..." class="flex-1 min-w-0 px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white uppercase font-bold focus:outline-none" /><button id="abmPromoGo" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-black text-xs font-extrabold shrink-0">রিডিম</button></div>';
+          profSlot.prepend(box);
+          profSlot.classList.remove("hidden");
+          box.querySelector("#abmPromoGo").onclick = async () => {
+            const btn = box.querySelector("#abmPromoGo"), code = box.querySelector("#abmPromoInp").value.trim();
+            if (!code) return VVPlugin.showToast("কোড লিখুন!", "error");
+            btn.disabled = true;
+            try {
+              const res = await VVPlugin.api("/api/p/ai_bot_master/redeem-promo", "POST", { initData: window.Telegram.WebApp.initData, code });
+              VVPlugin.showToast(res.msg, "success");
+              box.querySelector("#abmPromoInp").value = "";
+              if (res.coins !== undefined) VVPlugin.setCoins(res.coins);
+              const u = VVPlugin.getUser();
+              if (u && res.is_vip) {
+                u.is_vip = true;
+                const vb = document.getElementById("vipBadge"); if (vb) vb.classList.remove("hidden");
+                const pv = document.getElementById("profVip"); if (pv) { pv.innerText = "👑 Active VIP Member"; pv.className = "inline-block mt-0.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-[11px] font-bold text-amber-300"; }
+              }
+            } catch (e) { VVPlugin.showToast(e.message, "error"); }
+            btn.disabled = false;
+          };
+        }
       }
       if (EN_CARDS && typeof window.fetchChatMessages === "function") {
         let lastSentAt = 0, seenAiIds = new Set();
@@ -952,7 +1007,7 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
         const initMic = async () => { if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { VVPlugin.showToast("মাইক সাপোর্ট নেই!", "error"); return false; } if (!stream) stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); if (!actx) { const AC = window.AudioContext || window.webkitAudioContext; actx = new AC(); } return true; };
         if (hBtn) {
           hBtn.onclick = () => {
-            VVPlugin.openModal("💖 " + AI_NAME + " (Jarvis)", '<div class="flex flex-col items-center space-y-2.5 py-1 text-center"><div id="abmVoiceOrb" class="w-24 h-24 rounded-full bg-gradient-to-tr from-cyan-500 to-purple-600 flex items-center justify-center text-4xl shadow-2xl transition-all">👩</div><div><div id="abmVoiceState" class="text-sm font-extrabold text-white">💖 প্রস্তুত আছি!</div><div id="abmVoiceSub" class="text-[11px] text-gray-300 mt-0.5">গিফট, চ্যানেল পোস্ট, প্রোমো কোড—যা বলবে হিসাব করে করব</div></div><div id="abmVoiceLog" class="hidden w-full p-2.5 rounded-2xl bg-black/50 border border-white/10 text-left text-[11px] max-h-32 overflow-y-auto"></div><div id="abmConfirmBox" class="hidden w-full"></div><div class="w-full grid grid-cols-2 gap-2"><button id="abmStartCallBtn" class="py-2.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-cyan-400 text-black font-extrabold text-xs shadow-lg">📞 লাইভ কল</button><button id="abmHoldTalkBtn" class="py-2.5 rounded-2xl bg-gradient-to-r from-purple-500 to-pink-500 text-white font-extrabold text-xs shadow-lg select-none">🎙️ ধরে কথা বলুন</button><button id="abmForceSendBtn" class="hidden py-2.5 rounded-xl bg-amber-400 text-black font-extrabold text-xs">📤 এখনই পাঠান</button><button id="abmStopCallBtn" class="hidden py-2.5 rounded-xl bg-rose-500 text-white font-extrabold text-xs">🔴 কল কাটুন</button></div><div class="w-full flex gap-1.5 pt-1 border-t border-white/10"><input id="abmTextCmdInp" type="text" placeholder="অর্ডার দাও (যেমন: টপ ৫ জনকে ১০ কয়েন গিফট দাও)..." class="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white focus:outline-none" /><button id="abmTextCmdBtn" class="px-3 py-2 rounded-xl bg-pink-500 text-white text-xs font-bold">পাঠান</button></div></div>');
+            VVPlugin.openModal("💖 " + AI_NAME + " (Jarvis)", '<div class="flex flex-col items-center space-y-2.5 py-1 text-center"><div id="abmVoiceOrb" class="w-24 h-24 rounded-full bg-gradient-to-tr from-cyan-500 to-purple-600 flex items-center justify-center text-4xl shadow-2xl transition-all">👩</div><div><div id="abmVoiceState" class="text-sm font-extrabold text-white">💖 প্রস্তুত আছি!</div><div id="abmVoiceSub" class="text-[11px] text-gray-300 mt-0.5">মিসিং মুভি, গিফট, চ্যানেল পোস্ট, প্রোমো কোড—যা বলবে হিসাব করে করব</div></div><div id="abmVoiceLog" class="hidden w-full p-2.5 rounded-2xl bg-black/50 border border-white/10 text-left text-[11px] max-h-32 overflow-y-auto"></div><div id="abmConfirmBox" class="hidden w-full"></div><div class="w-full grid grid-cols-2 gap-2"><button id="abmStartCallBtn" class="py-2.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-cyan-400 text-black font-extrabold text-xs shadow-lg">📞 লাইভ কল</button><button id="abmHoldTalkBtn" class="py-2.5 rounded-2xl bg-gradient-to-r from-purple-500 to-pink-500 text-white font-extrabold text-xs shadow-lg select-none">🎙️ ধরে কথা বলুন</button><button id="abmForceSendBtn" class="hidden py-2.5 rounded-xl bg-amber-400 text-black font-extrabold text-xs">📤 এখনই পাঠান</button><button id="abmStopCallBtn" class="hidden py-2.5 rounded-xl bg-rose-500 text-white font-extrabold text-xs">🔴 কল কাটুন</button></div><div class="w-full flex gap-1.5 pt-1 border-t border-white/10"><input id="abmTextCmdInp" type="text" placeholder="অর্ডার দাও (যেমন: ২০২৪ সালের মিসিং মুভি দেখাও)..." class="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white focus:outline-none" /><button id="abmTextCmdBtn" class="px-3 py-2 rounded-xl bg-pink-500 text-white text-xs font-bold">পাঠান</button></div></div>');
             document.getElementById("abmStartCallBtn").onclick = async () => { if (!(await initMic())) return; callActive = true; holdMode = false; document.getElementById("abmStartCallBtn").classList.add("hidden"); document.getElementById("abmHoldTalkBtn").classList.add("hidden"); document.getElementById("abmStopCallBtn").classList.remove("hidden"); document.getElementById("abmForceSendBtn").classList.remove("hidden"); startCycle(); };
             document.getElementById("abmStopCallBtn").onclick = () => stopCall(true);
             document.getElementById("abmForceSendBtn").onclick = () => { if (rec && rec.state === "recording") { spoken = true; try { rec.stop(); } catch {} } };
