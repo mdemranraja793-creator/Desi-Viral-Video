@@ -1,21 +1,22 @@
 import re, html, asyncio
 from datetime import datetime, timedelta, timezone
+import httpx
 from bson import ObjectId
 from pymongo import UpdateOne
 
 from fastapi import Request, HTTPException
 from aiogram import F, types
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, BufferedInputFile
 from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError
 
 PLUGIN_META = {
     "id": "smart_db_matcher",
     "name": "🗄️ Smart DB Auto-Matcher",
-    "version": "1.5",
-    "description": "TMDB পোস্টারসহ রিকোয়েস্ট অ্যালার্ট, ১-ট্যাপ কুইক রিপ্লাই + কাস্টম রিপ্লাই, ল্যাঙ্গুয়েজ ডিটেকশন ও ১-ক্লিক আপলোড।",
+    "version": "1.6",
+    "description": "/missing <সাল> দিয়ে TMDB পোস্টারসহ মিসিং মুভি ১টা ১টা করে আপলোড, রিকোয়েস্ট অ্যালার্ট, কুইক রিপ্লাই ও চ্যানেল ইনডেক্স।",
     "default_enabled": True,
     "ui_slot": "profile_tools",
     "config_schema": [
@@ -42,6 +43,14 @@ STOP_WORDS = {
     "মুভি", "ভিডিও", "সিরিজ", "চাই", "দিন", "দেন", "ভাই", "আপলোড", "করুন", "হিন্দি", "বাংলা", "ইংলিশ"
 }
 
+NOISE_TOKENS_RE = re.compile(
+    r"(?i)\b(?:4k|2160p|1440p|1080p|720p|480p|360p|240p|fhd|hdrip|hdcam|camrip|predvd|dvdscr|"
+    r"web[\s\-]*dl|webrip|bluray|brrip|x264|x265|hevc|10bit|aac|dd5|atmos|esub|esubs|hcsub|"
+    r"hindi|hin|bangla|bengali|english|eng|tamil|tam|telugu|tel|malayalam|kannada|korean|"
+    r"dual[\s\-]*audio|multi[\s\-]*audio|dubbed|uncut|full[\s\-]*movie|mkv|mp4|avi|sample|"
+    r"s\d{1,2}e\d{1,3}|s\d{1,2}|e\d{1,3}|ep\d{1,3}|part\s*\d+|season\s*\d+|episode\s*\d+)\b"
+)
+
 def _normalize_text(text: str) -> str:
     s = re.sub(r"[._\-|/\[\](){}:;,+]+", " ", (text or "").lower())
     return re.sub(r"\s+", " ", s).strip()
@@ -52,6 +61,27 @@ def _extract_keywords(query: str) -> list:
     if not words:
         words = [w for w in norm.split() if len(w) >= 1]
     return words[:6]
+
+def _extract_clean_movie_title(file_name: str, caption: str, year_hint: str = "") -> tuple:
+    raw = (file_name or "").strip()
+    if not raw or re.match(r"^(?:vid|video|img|mov|file|document)[\s_\-\d]*$", re.sub(r"\.[a-z0-9]{2,4}$", "", raw, flags=re.I), flags=re.I):
+        raw = (caption or "").splitlines()[0] if caption else raw
+    s = re.sub(r"\.[a-z0-9]{2,4}$", "", raw, flags=re.I)
+    s = re.sub(r"[._|]+", " ", s)
+    s = re.sub(r"@[A-Za-z0-9_]+", " ", s)
+    if year_hint:
+        m_y = re.search(rf"\b{re.escape(year_hint)}\b", s)
+        if m_y:
+            s = s[:m_y.start()]
+    s = NOISE_TOKENS_RE.sub(" ", s)
+    s = re.sub(r"[\[\](){}\-]+", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    clean_title = s[:75].strip() or "Untitled Movie"
+    key = re.sub(r"[^a-z0-9\s]", "", clean_title.lower()).strip()
+    key = re.sub(r"\s+", " ", key)
+    if year_hint and key:
+        key = f"{key} {year_hint}"
+    return clean_title, (key or clean_title.lower())
 
 def _detect_language(file_name: str, caption: str) -> tuple:
     raw = f"{file_name or ''} {caption or ''}"
@@ -75,16 +105,14 @@ def _detect_language(file_name: str, caption: str) -> tuple:
 
     if has_dual or lang_count >= 2:
         if has_hin and has_ban:
-            badge, tag = "🎧 Dual (Hin+Ban)", "Hindi + Bangla"
-        elif has_hin and has_eng:
-            badge, tag = "🎧 Dual (Hin+Eng)", "Dual Audio"
-        elif has_hin:
-            badge, tag = "🎧 Multi (Hindi+)", "Hindi + Dual"
-        elif has_ban:
-            badge, tag = "🎧 Multi (Bangla+)", "Bangla + Dual"
-        else:
-            badge, tag = "🎧 Dual Audio", "Dual Audio"
-        return badge, tag
+            return "🎧 Dual (Hin+Ban)", "Hindi + Bangla"
+        if has_hin and has_eng:
+            return "🎧 Dual (Hin+Eng)", "Dual Audio"
+        if has_hin:
+            return "🎧 Multi (Hindi+)", "Hindi + Dual"
+        if has_ban:
+            return "🎧 Multi (Bangla+)", "Bangla + Dual"
+        return "🎧 Dual Audio", "Dual Audio"
 
     badge, tag = "", ""
     if has_hin:
@@ -141,9 +169,7 @@ def _get_configured_channel_ids(p_cfg: dict) -> list:
     out = []
     for line in raw.splitlines():
         s = line.strip()
-        if not s:
-            continue
-        if s.lstrip("-").isdigit():
+        if s and s.lstrip("-").isdigit():
             out.append(int(s))
     return out
 
@@ -180,6 +206,7 @@ def _build_video_doc(channel_id: int, message_id: int, msg: types.Message, detec
     lang_badge, lang_tag = _detect_language(f_name, cap)
     display_name = (f_name or cap.splitlines()[0] if cap else "") or f"Video #{message_id}"
     search_txt = _normalize_text(f"{f_name} {cap}")
+    m_yr = re.search(r"\b(19[7-9]\d|20[0-3]\d)\b", search_txt)
     return {
         "channel_id": int(channel_id),
         "message_id": int(message_id),
@@ -188,6 +215,7 @@ def _build_video_doc(channel_id: int, message_id: int, msg: types.Message, detec
         "caption": cap[:500],
         "display_name": display_name[:120],
         "search_text": search_txt[:700],
+        "year": int(m_yr.group(1)) if m_yr else 0,
         "file_size": f_size,
         "duration": dur,
         "quality": q_lbl,
@@ -228,12 +256,65 @@ async def _safe_update_msg(msg: types.Message, text: str, kb=None, long_text_new
     except Exception:
         await msg.answer(text, parse_mode="HTML", reply_markup=kb)
 
+async def _lookup_tmdb_poster(title: str, year: str, api_key: str) -> dict:
+    if not api_key or not title:
+        return {}
+    key = api_key.strip()
+    headers = {"Accept": "application/json"}
+    params = {"query": title, "include_adult": "false", "language": "en-US", "page": 1}
+    if year:
+        params["year"] = year
+    if len(key) > 45 and "." in key:
+        headers["Authorization"] = f"Bearer {key}"
+    else:
+        params["api_key"] = key
+
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get("https://api.themoviedb.org/3/search/multi", headers=headers, params=params)
+            if r.status_code != 200 and year:
+                params.pop("year", None)
+                r = await client.get("https://api.themoviedb.org/3/search/multi", headers=headers, params=params)
+            if r.status_code != 200:
+                return {}
+            for item in (r.json() or {}).get("results") or []:
+                if item.get("media_type") not in ("movie", "tv"):
+                    continue
+                t_name = (item.get("title") or item.get("name") or "").strip()
+                p_path = item.get("poster_path") or ""
+                dt = item.get("release_date") or item.get("first_air_date") or ""
+                yr = dt[:4] if len(dt) >= 4 else year
+                rating = round(float(item.get("vote_average") or 0), 1)
+                if t_name and p_path:
+                    return {
+                        "title": f"{t_name} ({yr})" if (yr and yr not in t_name) else t_name,
+                        "poster_url": f"https://image.tmdb.org/t/p/w500{p_path}",
+                        "rating": rating
+                    }
+    except Exception:
+        pass
+    return {}
+
 def setup(ctx):
     main_ns = ctx.verify_telegram_init_data.__globals__
     db = ctx.users_col.database
     index_col = db["channel_index"]
     requests_col = db["video_requests"]
     detect_quality_fn = main_ns["detect_video_quality"]
+
+    async def _get_tmdb_key() -> str:
+        loaded = main_ns.get("LOADED_PLUGINS") or {}
+        if "tmdb_request" in loaded:
+            _, t_cfg = await ctx.get_plugin_config("tmdb_request")
+            k = str(t_cfg.get("tmdb_api_key") or "").strip()
+            if k:
+                return k
+        if "cinema_extras" in loaded:
+            _, c_cfg = await ctx.get_plugin_config("cinema_extras")
+            k = str(c_cfg.get("tmdb_api_key") or "").strip()
+            if k:
+                return k
+        return ""
 
     # ---------------- MINI APP API FOR LIVE REQUEST LIST ----------------
     @ctx.api_router.get("/smart_db_matcher/requests")
@@ -249,16 +330,17 @@ def setup(ctx):
             await requests_col.delete_many({"dbm_checked": True, "created_at": {"$lte": cutoff}})
 
         docs = await requests_col.find().sort("created_at", -1).limit(30).to_list(30)
-        items = []
-        for d in docs:
-            items.append({
+        items = [
+            {
                 "id": str(d["_id"]),
                 "title": d.get("title", ""),
                 "name": d.get("name", "User"),
                 "poster_url": d.get("poster_url", ""),
                 "age": _format_age_bn(d.get("created_at")),
                 "matched": int(d.get("dbm_match_count", 0))
-            })
+            }
+            for d in docs
+        ]
         return {"items": items, "is_admin": is_adm, "auto_expire_minutes": exp_mins}
 
     @ctx.api_router.post("/smart_db_matcher/requests/clear")
@@ -293,11 +375,7 @@ def setup(ctx):
         if not docs:
             return
         ops = [
-            UpdateOne(
-                {"channel_id": d["channel_id"], "message_id": d["message_id"]},
-                {"$set": d},
-                upsert=True
-            )
+            UpdateOne({"channel_id": d["channel_id"], "message_id": d["message_id"]}, {"$set": d}, upsert=True)
             for d in docs
         ]
         try:
@@ -334,12 +412,7 @@ def setup(ctx):
                     return
 
                 try:
-                    fwd = await ctx.bot.forward_message(
-                        chat_id=dump_chat,
-                        from_chat_id=ch_id,
-                        message_id=cur_id,
-                        disable_notification=True
-                    )
+                    fwd = await ctx.bot.forward_message(chat_id=dump_chat, from_chat_id=ch_id, message_id=cur_id, disable_notification=True)
                     del_ids.append(fwd.message_id)
                     if fwd.video:
                         doc = _build_video_doc(ch_id, cur_id, fwd, detect_quality_fn)
@@ -416,14 +489,10 @@ def setup(ctx):
             chat_info = await ctx.bot.get_chat(ch_id)
             ch_title = chat_info.title or ch_title
         except Exception:
-            await message.reply(
-                f"❌ বটটি চ্যানেল <code>{ch_id}</code>-এ অ্যাক্সেস পাচ্ছে না!\nআগে বটকে ওই চ্যানেলের <b>Admin</b> বানান, তারপর আবার চেষ্টা করুন।",
-                parse_mode="HTML"
-            )
+            await message.reply(f"❌ বটটি চ্যানেল <code>{ch_id}</code>-এ অ্যাক্সেস পাচ্ছে না! আগে বটকে Admin বানান।", parse_mode="HTML")
             return
 
         await _ensure_channel_saved(ch_id)
-
         if message.video:
             doc = _build_video_doc(ch_id, last_mid, message, detect_quality_fn)
             if doc:
@@ -436,11 +505,7 @@ def setup(ctx):
             [InlineKeyboardButton(text="🟢 শুধু নতুন পোস্ট অটো-সেভ রাখুন", callback_data="dbm_scan:none:0:0")]
         ])
         await message.reply(
-            f"✅ <b>ডাটাবেস চ্যানেল যুক্ত হয়েছে!</b>\n\n"
-            f"📢 নাম: <b>{html.escape(ch_title)}</b>\n"
-            f"🆔 আইডি: <code>{ch_id}</code>\n"
-            f"🔢 শেষ মেসেজ নম্বর: <b>#{last_mid}</b>\n\n"
-            f"এখন থেকে নতুন সব Video অটোমেটিক সেভ হবে। পুরোনো Video-গুলো কীভাবে স্ক্যান করবেন? 👇",
+            f"✅ <b>ডাটাবেস চ্যানেল যুক্ত হয়েছে!</b>\n\n📢 নাম: <b>{html.escape(ch_title)}</b>\n🆔 আইডি: <code>{ch_id}</code>\n🔢 শেষ মেসেজ: <b>#{last_mid}</b>",
             parse_mode="HTML", reply_markup=kb
         )
 
@@ -474,12 +539,7 @@ def setup(ctx):
         if message.from_user.id not in ctx.ADMIN_IDS:
             return
         WAITING_ADDDB_ADMINS.add(message.from_user.id)
-        await message.reply(
-            "📥 <b>ডাটাবেস চ্যানেল যুক্ত করুন:</b>\n\n"
-            "আপনার `-100...` ডাটাবেস চ্যানেলে গিয়ে **শুধুমাত্র একদম শেষ ভিডিওটি** এখানে Forward করুন *(অথবা শেষ মেসেজের লিংক দিন)*।\n\n"
-            "<i>(বাতিল করতে /cancel লিখুন)</i>",
-            parse_mode="HTML"
-        )
+        await message.reply("📥 <b>ডাটাবেস চ্যানেল যুক্ত করুন:</b>\nশেষ ভিডিওটি Forward করুন (অথবা <code>t.me/c/...</code> লিংক দিন)।\n<i>(বাতিল করতে /cancel লিখুন)</i>", parse_mode="HTML")
 
     @ctx.bot_router.message(Command("cancel"))
     async def cmd_cancel_dbm(message: types.Message, state: FSMContext):
@@ -504,12 +564,7 @@ def setup(ctx):
         pct = min(100, round((done / tot) * 100, 1))
         st = "🟢 চলমান" if job.get("active") else "⏸️ থামানো/সম্পন্ন"
         await message.reply(
-            f"📊 <b>ডাটাবেস স্ক্যান স্ট্যাটাস:</b>\n\n"
-            f"• স্ট্যাটাস: <b>{st}</b>\n"
-            f"• চ্যানেল: <code>{job.get('channel_id')}</code>\n"
-            f"• প্রগ্রেস: <b>{done}/{tot} ({pct}%)</b>\n"
-            f"• এই স্ক্যানে পাওয়া Video: <b>{job.get('videos_found', 0)} টি</b>\n"
-            f"• মোট ইনডেক্সড Video: <b>{total_idx} টি</b>",
+            f"📊 <b>ডাটাবেস স্ক্যান স্ট্যাটাস:</b>\n• স্ট্যাটাস: <b>{st}</b>\n• চ্যানেল: <code>{job.get('channel_id')}</code>\n• প্রগ্রেস: <b>{done}/{tot} ({pct}%)</b>\n• মোট ইনডেক্সড Video: <b>{total_idx} টি</b>",
             parse_mode="HTML"
         )
 
@@ -527,14 +582,7 @@ def setup(ctx):
         _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
         chs = _get_configured_channel_ids(p_cfg)
         tot = await index_col.count_documents({})
-        await message.reply(
-            f"🗄️ <b>Smart DB Stats</b>\n\n"
-            f"• যুক্ত চ্যানেল: <b>{len(chs)} টি</b>\n"
-            f"• চ্যানেল লিস্ট: <code>{', '.join(str(c) for c in chs) or 'নেই'}</code>\n"
-            f"• মোট ইনডেক্সড Video: <b>{tot} টি</b>\n\n"
-            f"নতুন চ্যানেল যোগ করতে লিখুন: <code>/adddb</code>",
-            parse_mode="HTML"
-        )
+        await message.reply(f"🗄️ <b>Smart DB Stats</b>\n• যুক্ত চ্যানেল: <b>{len(chs)} টি</b>\n• চ্যানেল লিস্ট: <code>{', '.join(str(c) for c in chs) or 'নেই'}</code>\n• মোট ইনডেক্সড Video: <b>{tot} টি</b>", parse_mode="HTML")
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_scan:"))
     async def cb_dbm_scan(call: types.CallbackQuery):
@@ -542,36 +590,229 @@ def setup(ctx):
             return
         _, mode, ch_str, last_str = call.data.split(":", 3)
         if mode == "none":
-            await call.message.edit_text("✅ চ্যানেলটি যুক্ত আছে। এখন থেকে নতুন সব Video অটো-ইনডেক্স হবে।")
+            await call.message.edit_text("✅ চ্যানেলটি যুক্ত আছে। নতুন সব Video অটো-ইনডেক্স হবে।")
             await call.answer()
             return
-        ch_id = int(ch_str)
-        last_mid = int(last_str)
+        ch_id, last_mid = int(ch_str), int(last_str)
         start_id = 1 if mode == "all" else max(1, last_mid - 999)
         if SCAN_CONTROL["task"] and not SCAN_CONTROL["task"].done():
-            await call.answer("⚠️ একটি স্ক্যান ইতিমধ্যেই চলছে! /stopscan দিয়ে আগে সেটি থামান।", show_alert=True)
+            await call.answer("⚠️ একটি স্ক্যান ইতিমধ্যেই চলছে! /stopscan দিয়ে আগে থামান।", show_alert=True)
             return
-        job = {
-            "active": True,
-            "channel_id": ch_id,
-            "start_id": start_id,
-            "cur_id": start_id,
-            "end_id": last_mid,
-            "scanned": 0,
-            "videos_found": 0,
-            "admin_id": call.from_user.id
-        }
+        job = {"active": True, "channel_id": ch_id, "start_id": start_id, "cur_id": start_id, "end_id": last_mid, "scanned": 0, "videos_found": 0, "admin_id": call.from_user.id}
         await ctx.set_data("smart_db_matcher", "scan_job", job)
         _start_scan_bg(job)
         est_mins = max(1, round(((last_mid - start_id + 1) * 2.3) / 60))
-        await call.message.edit_text(
-            f"🚀 <b>ব্যাকগ্রাউন্ড স্ক্যান শুরু হয়েছে!</b>\n\n"
-            f"• রেঞ্জ: <b>#{start_id} → #{last_mid}</b>\n"
-            f"• আনুমানিক সময়: ~{est_mins} মিনিট (সার্ভার একদমই স্লো হবে না)\n"
-            f"• শুধুমাত্র আসল <b>Video</b> ফাইল নেওয়া হবে।\n\n"
-            f"প্রগ্রেস দেখতে: /scanstatus\nথামাতে: /stopscan",
-            parse_mode="HTML"
+        await call.message.edit_text(f"🚀 <b>স্ক্যান শুরু হয়েছে!</b> (#{start_id} → #{last_mid}, ~{est_mins} মিনিট)। প্রগ্রেস দেখতে: /scanstatus", parse_mode="HTML")
+        await call.answer()
+
+    # ---------------- YEAR-BY-YEAR MISSING MOVIES QUEUE (/missing <year>) ----------------
+    def _serialize_matched_files(matches: list) -> list:
+        files_data = []
+        for m in matches[:12]:
+            lb, lt = _detect_language(m.get("file_name", ""), m.get("caption", ""))
+            files_data.append({
+                "channel_id": m["channel_id"],
+                "message_id": m["message_id"],
+                "file_id": m["file_id"],
+                "file_name": m.get("file_name", ""),
+                "caption": m.get("caption", ""),
+                "display_name": m.get("display_name", "Video"),
+                "file_size": m.get("file_size", 0),
+                "duration": m.get("duration", 0),
+                "quality": m.get("quality", ""),
+                "quality_rank": m.get("quality_rank", 0),
+                "lang_badge": lb,
+                "lang_tag": lt
+            })
+        return files_data
+
+    async def _build_missing_queue_for_year(admin_uid: int, year_str: str) -> list:
+        _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
+        db_chs = _get_configured_channel_ids(p_cfg)
+        y_int = int(year_str)
+
+        base_f = {"channel_id": {"$in": db_chs}} if db_chs else {}
+        try:
+            docs = await index_col.find(
+                {**base_f, "$or": [{"year": y_int}, {"$text": {"$search": year_str}}]}
+            ).sort("message_id", -1).limit(1500).to_list(1500)
+        except Exception:
+            docs = await index_col.find(
+                {**base_f, "search_text": {"$regex": rf"\b{re.escape(year_str)}\b"}}
+            ).sort("message_id", -1).limit(1000).to_list(1000)
+
+        if not docs:
+            return []
+
+        live_docs = await ctx.videos_col.find({}, {"title": 1}).to_list(4000)
+        live_norm_titles = [_normalize_text(d.get("title", "")) for d in live_docs if d.get("title")]
+        skipped_keys = set(await ctx.get_data("smart_db_matcher", "missing_skipped", []) or [])
+
+        groups = {}
+        for m in docs:
+            clean_t, g_key = _extract_clean_movie_title(m.get("file_name", ""), m.get("caption", ""), year_str)
+            if g_key in skipped_keys:
+                continue
+            if g_key not in groups:
+                groups[g_key] = {"clean_title": clean_t, "g_key": g_key, "files": []}
+            if len(groups[g_key]["files"]) < 12:
+                groups[g_key]["files"].append(m)
+
+        queue = []
+        for g_key, g in groups.items():
+            kws = _extract_keywords(g["clean_title"])
+            if not kws:
+                continue
+            check_kws = kws[:3]
+            if any(all(w in lt for w in check_kws) for lt in live_norm_titles):
+                continue
+            g["files"].sort(key=lambda x: ((x.get("quality_rank") or 9999), -(x.get("message_id") or 0)))
+            queue.append({
+                "g_key": g_key,
+                "clean_title": g["clean_title"],
+                "year": year_str,
+                "files": _serialize_matched_files(g["files"])
+            })
+
+        await ctx.set_data("smart_db_matcher", f"missing_q_{admin_uid}", queue)
+        return queue
+
+    async def _show_next_missing_movie(admin_uid: int):
+        queue = await ctx.get_data("smart_db_matcher", f"missing_q_{admin_uid}", []) or []
+        if not queue:
+            await ctx.bot.send_message(admin_uid, "🎉 <b>অভিনন্দন! এই সালের আর কোনো মিসিং মুভি বাকি নেই!</b>", parse_mode="HTML")
+            return
+
+        item = queue[0]
+        total_left = len(queue)
+        files_data = item["files"]
+        year_str = item["year"]
+        clean_t = item["clean_title"]
+
+        tmdb_key = await _get_tmdb_key()
+        tmdb_info = await _lookup_tmdb_poster(clean_t, year_str, tmdb_key)
+        display_title = tmdb_info.get("title") or f"{clean_t} ({year_str})"
+        poster_url = tmdb_info.get("poster_url") or ""
+        rating = tmdb_info.get("rating") or 0
+
+        fake_req_id = str(ObjectId())
+        match_doc = {
+            "req_id": fake_req_id,
+            "req_user_id": 0,
+            "req_user_name": f"Missing {year_str}",
+            "req_title": display_title,
+            "req_lang": "",
+            "from_missing": True,
+            "missing_g_key": item["g_key"],
+            "missing_admin_uid": admin_uid,
+            "missing_poster_url": poster_url,
+            "files": files_data,
+            "selected": list(range(len(files_data))),
+            "status": "pending"
+        }
+        await ctx.set_data("smart_db_matcher", f"match_{fake_req_id}", match_doc)
+
+        langs = ", ".join(dict.fromkeys(f["lang_badge"] for f in files_data if f.get("lang_badge")))
+        quals = " • ".join(dict.fromkeys(f["quality"] for f in files_data if f.get("quality"))) or "HD"
+        rate_str = f" • ⭐ {rating}" if rating else ""
+
+        cap = (
+            f"📋 <b>{year_str} সালের মিসিং মুভি (বাকি: {total_left} টি)</b>\n\n"
+            f"🎬 <b>{html.escape(display_title)}</b>{rate_str}\n"
+            f"📦 ডাটাবেসে পাওয়া গেছে: <b>{len(files_data)}টি Video</b>\n"
+            f"🗣️ ভাষা: <b>{html.escape(langs or '❓ অজানা')}</b>\n"
+            f"🎞️ কোয়ালিটি: <code>{html.escape(quals)}</code>\n\n"
+            f"নিচ থেকে ১ ক্লিকে যাচাই ও আপলোড করুন 👇"
         )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"🔍 যাচাই ও আপলোড ({len(files_data)} টি)", callback_data=f"dbm_open:{fake_req_id}")],
+            [
+                InlineKeyboardButton(text="⏭️ স্কিপ / লিস্ট থেকে সরান", callback_data=f"dbm_ms_skip:{fake_req_id}"),
+                InlineKeyboardButton(text="🛑 কিউ বন্ধ করুন", callback_data="dbm_ms_stop")
+            ]
+        ])
+
+        try:
+            if poster_url:
+                await ctx.bot.send_photo(admin_uid, photo=poster_url, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
+            else:
+                await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
+        except Exception:
+            await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
+
+    async def _start_missing_year_flow(admin_uid: int, year_str: str, reply_target=None):
+        wait_txt = f"🔍 <b>{year_str} সালের মিসিং মুভি</b> লাখো ডাটাবেস থেকে খোঁজা হচ্ছে..."
+        wait_m = await (reply_target.reply(wait_txt, parse_mode="HTML") if reply_target else ctx.bot.send_message(admin_uid, wait_txt, parse_mode="HTML"))
+        queue = await _build_missing_queue_for_year(admin_uid, year_str)
+        try:
+            await wait_m.delete()
+        except Exception:
+            pass
+        if not queue:
+            await ctx.bot.send_message(admin_uid, f"✅ <b>{year_str} সালের সব ইনডেক্সড মুভি ইতিমধ্যেই আপনার অ্যাপে আপলোড করা আছে!</b>", parse_mode="HTML")
+            return
+        await _show_next_missing_movie(admin_uid)
+
+    setup._start_missing_year = _start_missing_year_flow
+
+    @ctx.bot_router.message(Command("missing"))
+    async def cmd_missing_year(message: types.Message, command: CommandObject):
+        if message.from_user.id not in ctx.ADMIN_IDS:
+            return
+        arg = (command.args or "").strip()
+        m_y = re.search(r"\b(19[89]\d|20[0-3]\d)\b", arg)
+        if not m_y:
+            cur_yr = datetime.now().year
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [
+                    InlineKeyboardButton(text=f"📅 {cur_yr}", callback_data=f"dbm_ms_yr:{cur_yr}"),
+                    InlineKeyboardButton(text=f"📅 {cur_yr - 1}", callback_data=f"dbm_ms_yr:{cur_yr - 1}")
+                ],
+                [
+                    InlineKeyboardButton(text=f"📅 {cur_yr - 2}", callback_data=f"dbm_ms_yr:{cur_yr - 2}"),
+                    InlineKeyboardButton(text=f"📅 {cur_yr - 3}", callback_data=f"dbm_ms_yr:{cur_yr - 3}")
+                ]
+            ])
+            await message.reply("🗓️ <b>কোন সালের মিসিং মুভি দেখতে চান?</b>\nনিচের বাটনে চাপ দিন অথবা লিখুন: <code>/missing 2024</code>", parse_mode="HTML", reply_markup=kb)
+            return
+        await _start_missing_year_flow(message.from_user.id, m_y.group(1), reply_target=message)
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_ms_yr:"))
+    async def cb_dbm_missing_year(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        yr = call.data.split(":", 1)[1]
+        await call.message.edit_text(f"🔍 <b>{yr} সালের</b> মিসিং মুভি খোঁজা হচ্ছে...", parse_mode="HTML")
+        await call.answer()
+        await _start_missing_year_flow(call.from_user.id, yr)
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_ms_skip:"))
+    async def cb_dbm_missing_skip(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        req_id = call.data.split(":", 1)[1]
+        match_doc = await ctx.get_data("smart_db_matcher", f"match_{req_id}")
+        admin_uid = call.from_user.id
+        if match_doc and match_doc.get("missing_g_key"):
+            g_key = match_doc["missing_g_key"]
+            skipped = list(await ctx.get_data("smart_db_matcher", "missing_skipped", []) or [])
+            if g_key not in skipped:
+                skipped.append(g_key)
+                await ctx.set_data("smart_db_matcher", "missing_skipped", skipped[-1000:])
+            queue = list(await ctx.get_data("smart_db_matcher", f"missing_q_{admin_uid}", []) or [])
+            queue = [q for q in queue if q.get("g_key") != g_key]
+            await ctx.set_data("smart_db_matcher", f"missing_q_{admin_uid}", queue)
+
+        await _safe_update_msg(call.message, "⏭️ স্কিপ করে লিস্ট থেকে সরানো হয়েছে। পরের মুভি আসছে...")
+        await call.answer()
+        await _show_next_missing_movie(admin_uid)
+
+    @ctx.bot_router.callback_query(F.data == "dbm_ms_stop")
+    async def cb_dbm_missing_stop(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS:
+            return
+        await ctx.set_data("smart_db_matcher", f"missing_q_{call.from_user.id}", [])
+        await _safe_update_msg(call.message, "🛑 মিসিং মুভি কিউ বন্ধ করা হয়েছে। আবার দেখতে <code>/missing 2024</code> লিখুন।")
         await call.answer()
 
     # ---------------- ADMIN QUICK REPLY & CUSTOM REPLY HANDLERS ----------------
@@ -603,10 +844,7 @@ def setup(ctx):
             [InlineKeyboardButton(text="❌ বন্ধ করুন", callback_data=f"dbm_qr:close:{req_id}")]
         ])
         await call.message.answer(
-            f"💬 <b>ইউজারকে উত্তর দিন:</b>\n"
-            f"👤 ইউজার: <b>{html.escape(str(meta.get('name', 'User')))}</b> (<code>{meta['user_id']}</code>)\n"
-            f"🎬 রিকোয়েস্ট: <b>{html.escape(str(meta.get('title', '')))}</b>\n\n"
-            f"নিচ থেকে ১-ক্লিকে রেডি উত্তর পাঠান অথবা নিজে লিখে দিন 👇",
+            f"💬 <b>ইউজারকে উত্তর দিন:</b>\n👤 ইউজার: <b>{html.escape(str(meta.get('name', 'User')))}</b> (<code>{meta['user_id']}</code>)\n🎬 রিকোয়েস্ট: <b>{html.escape(str(meta.get('title', '')))}</b>",
             parse_mode="HTML", reply_markup=kb
         )
         await call.answer()
@@ -635,9 +873,7 @@ def setup(ctx):
             await state.set_state(DbMatcherState.waiting_admin_reply)
             await state.update_data(reply_uid=int(target_uid), reply_title=req_title, reply_req_id=req_id)
             await call.message.edit_text(
-                f"✏️ <b>{html.escape(str(meta.get('name', 'User')))}</b>-কে পাঠানোর জন্য আপনার উত্তর লিখুন (বা ছবি/পোস্টার পাঠান):\n\n"
-                f"🎬 রিকোয়েস্ট: <b>{html.escape(req_title)}</b>\n"
-                f"<i>(বাতিল করতে /cancel লিখুন)</i>",
+                f"✏️ <b>{html.escape(str(meta.get('name', 'User')))}</b>-কে পাঠানোর জন্য আপনার উত্তর লিখুন (বা ছবি পাঠান):\n🎬 <b>{html.escape(req_title)}</b>\n<i>(বাতিল করতে /cancel)</i>",
                 parse_mode="HTML"
             )
             await call.answer()
@@ -645,21 +881,9 @@ def setup(ctx):
 
         safe_t = html.escape(req_title)
         presets = {
-            "unreleased": (
-                f"📢 <b>রিকোয়েস্ট আপডেট:</b>\n\n"
-                f"আপনার রিকোয়েস্ট করা <b>{safe_t}</b> মুভি/সিরিজটি এখনো অফিশিয়ালি OTT বা HD-তে রিলিজ হয়নি!\n"
-                f"✨ রিলিজ হওয়া মাত্রই আমাদের অ্যাপে পেয়ে যাবেন। সাথেই থাকুন! ❤️"
-            ),
-            "soon": (
-                f"⏳ <b>রিকোয়েস্ট আপডেট:</b>\n\n"
-                f"আপনার রিকোয়েস্ট করা <b>{safe_t}</b> আমাদের আপলোড লিস্টে যুক্ত করা হয়েছে!\n"
-                f"🎬 খুব শীঘ্রই অ্যাপে আপলোড করা হবে, অনুগ্রহ করে একটু অপেক্ষা করুন। ❤️"
-            ),
-            "notfound": (
-                f"⚠️ <b>রিকোয়েস্ট আপডেট:</b>\n\n"
-                f"দুঃখিত! আপনার রিকোয়েস্ট করা <b>{safe_t}</b> এই মুহূর্তে আমাদের সার্ভারে পাওয়া যায়নি।\n"
-                f"💡 দয়া করে সঠিক ইংরেজি নাম ও রিলিজ সাল লিখে আবার রিকোয়েস্ট করুন! 🙏"
-            )
+            "unreleased": f"📢 <b>রিকোয়েস্ট আপডেট:</b>\n\nআপনার রিকোয়েস্ট করা <b>{safe_t}</b> এখনো অফিশিয়ালি OTT বা HD-তে রিলিজ হয়নি! রিলিজ হওয়া মাত্রই অ্যাপে পেয়ে যাবেন। ❤️",
+            "soon": f"⏳ <b>রিকোয়েস্ট আপডেট:</b>\n\nআপনার রিকোয়েস্ট করা <b>{safe_t}</b> আপলোড লিস্টে যুক্ত হয়েছে! খুব শীঘ্রই অ্যাপে পেয়ে যাবেন। ❤️",
+            "notfound": f"⚠️ <b>রিকোয়েস্ট আপডেট:</b>\n\nদুঃখিত! আপনার রিকোয়েস্ট করা <b>{safe_t}</b> এই মুহূর্তে পাওয়া যায়নি। সঠিক ইংরেজি নাম ও সাল লিখে আবার রিকোয়েস্ট করুন! 🙏"
         }
         msg_to_user = presets.get(mode)
         if not msg_to_user:
@@ -668,13 +892,8 @@ def setup(ctx):
 
         try:
             await ctx.bot.send_message(int(target_uid), msg_to_user, parse_mode="HTML")
-            kb_done = InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="🗑️ রিকোয়েস্টটি লিস্ট থেকে মুছুন", callback_data=f"dbm_done:{req_id}")
-            ]])
-            await call.message.edit_text(
-                f"✅ <b>উত্তর পাঠানো হয়েছে!</b>\n\n👤 ইউজার: <code>{target_uid}</code>\n🎬 রিকোয়েস্ট: <b>{safe_t}</b>",
-                parse_mode="HTML", reply_markup=kb_done
-            )
+            kb_done = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🗑️ রিকোয়েস্টটি লিস্ট থেকে মুছুন", callback_data=f"dbm_done:{req_id}")]])
+            await call.message.edit_text(f"✅ <b>উত্তর পাঠানো হয়েছে!</b>\n👤 ইউজার: <code>{target_uid}</code>", parse_mode="HTML", reply_markup=kb_done)
             await call.answer("✅ পাঠানো হয়েছে!")
         except TelegramForbiddenError:
             await call.message.edit_text("⚠️ ইউজারটি বট ব্লক করেছে বা এখনো বটে /start দেয়নি!")
@@ -691,25 +910,19 @@ def setup(ctx):
         req_title = str(data.get("reply_title") or "")
         req_id = str(data.get("reply_req_id") or "")
         await state.clear()
-
         if not target_uid:
-            await message.reply("⚠️ ইউজার আইডি পাওয়া যায়নি!")
             return
 
         header = f"💬 <b>রিকোয়েস্ট উত্তর ({html.escape(req_title)}):</b>\n\n"
         try:
             if message.photo:
-                cap = header + html.escape(message.caption or "")
-                await ctx.bot.send_photo(int(target_uid), photo=message.photo[-1].file_id, caption=cap[:1024], parse_mode="HTML")
+                await ctx.bot.send_photo(int(target_uid), photo=message.photo[-1].file_id, caption=(header + html.escape(message.caption or ""))[:1024], parse_mode="HTML")
             elif message.text:
                 await ctx.bot.send_message(int(target_uid), text=header + html.escape(message.text), parse_mode="HTML")
             else:
                 await ctx.bot.send_message(int(target_uid), text=header.strip(), parse_mode="HTML")
                 await ctx.bot.copy_message(int(target_uid), message.chat.id, message.message_id)
-
-            kb_done = InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="🗑️ রিকোয়েস্টটি লিস্ট থেকে মুছুন", callback_data=f"dbm_done:{req_id}")
-            ]]) if req_id else None
+            kb_done = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🗑️ রিকোয়েস্টটি লিস্ট থেকে মুছুন", callback_data=f"dbm_done:{req_id}")]]) if req_id else None
             await message.reply("✅ আপনার উত্তর ইউজারের কাছে পাঠানো হয়েছে!", reply_markup=kb_done)
         except TelegramForbiddenError:
             await message.reply("⚠️ ইউজারটি বট ব্লক করেছে বা এখনো বটে /start দেয়নি!")
@@ -738,8 +951,7 @@ def setup(ctx):
                         keys,
                         "Translate/correct this movie request into 1-3 short English movie title keywords only. Omit language words and year. No punctuation.",
                         [{"role": "user", "content": title}],
-                        max_tokens=30,
-                        temperature=0.1
+                        max_tokens=30, temperature=0.1
                     )
                     ai_kws = _extract_keywords(ai_txt)
                     if ai_kws:
@@ -756,69 +968,46 @@ def setup(ctx):
                     lang_prio = 0
             elif "hindi" in lt.lower() or "bangla" in lt.lower() or "dual" in lt.lower():
                 lang_prio = 0
-            qr = m.get("quality_rank") or 9999
-            return (lang_prio, qr, -(m.get("message_id", 0)))
+            return (lang_prio, m.get("quality_rank") or 9999, -(m.get("message_id", 0)))
 
         matches.sort(key=_sort_key)
         return matches[:12], req_lang
-
-    def _serialize_matched_files(matches: list) -> list:
-        files_data = []
-        for m in matches[:12]:
-            lb, lt = _detect_language(m.get("file_name", ""), m.get("caption", ""))
-            files_data.append({
-                "channel_id": m["channel_id"],
-                "message_id": m["message_id"],
-                "file_id": m["file_id"],
-                "file_name": m.get("file_name", ""),
-                "caption": m.get("caption", ""),
-                "display_name": m.get("display_name", "Video"),
-                "file_size": m.get("file_size", 0),
-                "duration": m.get("duration", 0),
-                "quality": m.get("quality", ""),
-                "quality_rank": m.get("quality_rank", 0),
-                "lang_badge": lb,
-                "lang_tag": lt
-            })
-        return files_data
 
     def _build_verify_ui(match_doc: dict):
         req_id = match_doc["req_id"]
         files = match_doc["files"]
         sel = set(match_doc["selected"])
         req_lang = match_doc.get("req_lang", "")
-        btns = []
-        lines = []
+        btns, lines = [], []
         for idx, f in enumerate(files):
             mark = "✅" if idx in sel else "❌"
             q_val = f.get("quality") or ""
             lb = f.get("lang_badge") or "❓ অজানা"
             sz = round(f.get("file_size", 0))
-            meta_parts = [x for x in [q_val, lb] if x]
-            meta_str = " | ".join(meta_parts)
-
+            meta_str = " | ".join(x for x in [q_val, lb] if x)
             lines.append(
                 f"<b>{idx+1}.</b> {html.escape(f['display_name'][:52])}\n"
                 f"   🗣️ <b>{html.escape(lb)}</b> • 🎞️ {html.escape(q_val or 'HD')} • 📦 {sz} MB"
             )
-            btn_lbl = f"{mark} {idx+1}. [{meta_str}] ({sz}MB)"[:48]
             btns.append([
-                InlineKeyboardButton(text=btn_lbl, callback_data=f"dbm_tog:{req_id}:{idx}"),
+                InlineKeyboardButton(text=f"{mark} {idx+1}. [{meta_str}] ({sz}MB)"[:48], callback_data=f"dbm_tog:{req_id}:{idx}"),
                 InlineKeyboardButton(text="👁️ দেখুন", callback_data=f"dbm_prev:{req_id}:{idx}")
             ])
 
-        btns.append([
-            InlineKeyboardButton(text=f"🚀 কনফার্ম — আপলোড ({len(sel)} টি)", callback_data=f"dbm_go:{req_id}"),
-            InlineKeyboardButton(text="💬 রিপ্লাই", callback_data=f"dbm_rep:{req_id}"),
-            InlineKeyboardButton(text="❌ বাতিল", callback_data=f"dbm_ign:{req_id}")
-        ])
+        last_row = [InlineKeyboardButton(text=f"🚀 কনফার্ম — আপলোড ({len(sel)} টি)", callback_data=f"dbm_go:{req_id}")]
+        if match_doc.get("from_missing"):
+            last_row.append(InlineKeyboardButton(text="⏭️ স্কিপ", callback_data=f"dbm_ms_skip:{req_id}"))
+        else:
+            last_row.append(InlineKeyboardButton(text="💬 রিপ্লাই", callback_data=f"dbm_rep:{req_id}"))
+            last_row.append(InlineKeyboardButton(text="❌ বাতিল", callback_data=f"dbm_ign:{req_id}"))
+        btns.append(last_row)
+
         lang_hint = f" (🎯 ইউজার চেয়েছে: <b>{html.escape(req_lang)}</b>)" if req_lang else ""
-        list_body = "\n".join(lines)
         txt = (
             f"🔍 <b>ফাইল ও ভাষা যাচাই করুন:</b>\n"
-            f"🎬 রিকোয়েস্ট: <b>{html.escape(match_doc['req_title'])}</b>{lang_hint}\n"
-            f"👤 ইউজার: {html.escape(match_doc['req_user_name'])}\n\n"
-            f"{list_body[:2800]}\n\n"
+            f"🎬 <b>{html.escape(match_doc['req_title'])}</b>{lang_hint}\n"
+            f"👤 উৎস: {html.escape(match_doc['req_user_name'])}\n\n"
+            f"{chr(10).join(lines)[:2800]}\n\n"
             f"<i>সন্দেহ থাকলে 👁️ চাপুন অথবা ভুল ভাষার ফাইল ট্যাপ করে ❌ করুন 👇</i>"
         )
         return txt, InlineKeyboardMarkup(inline_keyboard=btns)
@@ -840,14 +1029,9 @@ def setup(ctx):
             return
         files_data = _serialize_matched_files(matches)
         match_doc = {
-            "req_id": req_id,
-            "req_user_id": req.get("user_id"),
-            "req_user_name": req.get("name", "User"),
-            "req_title": req.get("title", ""),
-            "req_lang": req_lang,
-            "files": files_data,
-            "selected": list(range(len(files_data))),
-            "status": "pending"
+            "req_id": req_id, "req_user_id": req.get("user_id"), "req_user_name": req.get("name", "User"),
+            "req_title": req.get("title", ""), "req_lang": req_lang,
+            "files": files_data, "selected": list(range(len(files_data))), "status": "pending"
         }
         await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
         await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_match_count": len(files_data)}})
@@ -892,10 +1076,7 @@ def setup(ctx):
             await call.answer("⚠️ ইতিমধ্যেই সম্পন্ন বা বাতিল হয়েছে!", show_alert=True)
             return
         sel = set(match_doc["selected"])
-        if idx in sel:
-            sel.remove(idx)
-        else:
-            sel.add(idx)
+        sel.remove(idx) if idx in sel else sel.add(idx)
         match_doc["selected"] = sorted(sel)
         await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
         txt, kb = _build_verify_ui(match_doc)
@@ -913,13 +1094,10 @@ def setup(ctx):
             await call.answer("❌ ফাইল পাওয়া যায়নি!", show_alert=True)
             return
         f = match_doc["files"][idx]
-        lb = f.get("lang_badge") or "❓ অজানা"
         try:
             await ctx.bot.copy_message(
-                chat_id=call.from_user.id,
-                from_chat_id=f["channel_id"],
-                message_id=f["message_id"],
-                caption=f"👁️ <b>প্রিভিউ #{idx+1}:</b> {html.escape(f['display_name'])}\n🗣️ ভাষা: <b>{html.escape(lb)}</b> • 📦 সাইজ: {f.get('file_size', 0)} MB",
+                chat_id=call.from_user.id, from_chat_id=f["channel_id"], message_id=f["message_id"],
+                caption=f"👁️ <b>প্রিভিউ #{idx+1}:</b> {html.escape(f['display_name'])}\n🗣️ ভাষা: <b>{html.escape(f.get('lang_badge') or '❓')}</b> • 📦 {f.get('file_size', 0)} MB",
                 parse_mode="HTML"
             )
             await call.answer("✅ প্রিভিউ পাঠানো হয়েছে!")
@@ -965,30 +1143,21 @@ def setup(ctx):
         await _safe_update_msg(call.message, "⏳ বাছাই করা ফাইলগুলো Storage Channel-এ কপি করা হচ্ছে...")
         await call.answer()
 
-        copied_parts = []
-        sel_langs = []
+        copied_parts, sel_langs = [], []
         for idx in sel:
             if idx >= len(match_doc["files"]):
                 continue
             f = match_doc["files"][idx]
             try:
-                copied = await ctx.bot.copy_message(
-                    chat_id=storage_id,
-                    from_chat_id=f["channel_id"],
-                    message_id=f["message_id"]
-                )
+                copied = await ctx.bot.copy_message(chat_id=storage_id, from_chat_id=f["channel_id"], message_id=f["message_id"])
                 lt = f.get("lang_tag") or ""
                 if lt and lt not in sel_langs:
                     sel_langs.append(lt)
                 copied_parts.append({
-                    "file_id": f["file_id"],
-                    "message_id": copied.message_id,
-                    "file_size": f.get("file_size", 0),
-                    "duration": f.get("duration", 0),
-                    "quality": f.get("quality", ""),
-                    "quality_rank": f.get("quality_rank", 0),
-                    "file_name": f.get("file_name", ""),
-                    "caption": f.get("caption", "")
+                    "file_id": f["file_id"], "message_id": copied.message_id,
+                    "file_size": f.get("file_size", 0), "duration": f.get("duration", 0),
+                    "quality": f.get("quality", ""), "quality_rank": f.get("quality_rank", 0),
+                    "file_name": f.get("file_name", ""), "caption": f.get("caption", "")
                 })
                 await asyncio.sleep(0.3)
             except Exception as ex:
@@ -1004,7 +1173,11 @@ def setup(ctx):
             dbm_req_uid=match_doc.get("req_user_id"),
             dbm_req_title=match_doc.get("req_title", "Untitled"),
             dbm_lang_tag=lang_summary,
-            dbm_parts=copied_parts
+            dbm_parts=copied_parts,
+            dbm_from_missing=bool(match_doc.get("from_missing")),
+            dbm_missing_g_key=match_doc.get("missing_g_key", ""),
+            dbm_missing_admin_uid=match_doc.get("missing_admin_uid") or call.from_user.id,
+            dbm_missing_poster_url=match_doc.get("missing_poster_url", "")
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [
@@ -1056,9 +1229,13 @@ def setup(ctx):
             if cat_obj:
                 await state.update_data(dbm_cat=cat_obj["id"], dbm_cat_name=cat_obj["name"], dbm_is18=bool(cat_obj.get("is_18", False)))
 
+        data = await state.get_data()
         await state.set_state(DbMatcherState.waiting_thumb)
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🟡 Skip Thumbnail", callback_data="dbm_skip_thumb")]])
-        await call.message.edit_text("🖼️ এখন মুভির <b>Thumbnail ছবি</b> পাঠান:", parse_mode="HTML", reply_markup=kb)
+        rows = []
+        if data.get("dbm_missing_poster_url"):
+            rows.append([InlineKeyboardButton(text="🖼️ TMDB পোস্টারটাই ব্যবহার করুন", callback_data="dbm_use_tmdb_thumb")])
+        rows.append([InlineKeyboardButton(text="🟡 Skip Thumbnail", callback_data="dbm_skip_thumb")])
+        await call.message.edit_text("🖼️ এখন মুভির <b>Thumbnail ছবি</b> পাঠান (অথবা নিচের বাটন চাপুন):", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
         await call.answer()
 
     async def _ask_title_step(target_msg, state: FSMContext, edit_mode: bool):
@@ -1083,6 +1260,39 @@ def setup(ctx):
         else:
             await target_msg.reply(txt, parse_mode="HTML", reply_markup=kb)
 
+    @ctx.bot_router.callback_query(DbMatcherState.waiting_thumb, F.data == "dbm_use_tmdb_thumb")
+    async def cb_dbm_use_tmdb_thumb(call: types.CallbackQuery, state: FSMContext):
+        data = await state.get_data()
+        p_url = str(data.get("dbm_missing_poster_url") or "").strip()
+        if not p_url:
+            await call.answer("পোস্টার পাওয়া যায়নি!", show_alert=True)
+            return
+        await call.message.edit_text("⏳ TMDB পোস্টার প্রসেসিং ও সেভ হচ্ছে...")
+        await call.answer()
+        thumb_url, fid, thumb_mid = "", "", None
+        try:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                r = await client.get(p_url)
+                if r.status_code == 200 and len(r.content) > 1000:
+                    raw_bytes = r.content
+                    proc_bytes = await asyncio.to_thread(main_ns["process_image_bytes_to_webp"], raw_bytes)
+                    try:
+                        thumb_url = await main_ns["upload_to_any_cdn"](proc_bytes)
+                    except Exception:
+                        thumb_url = p_url
+                    storage_id = main_ns.get("STORAGE_CHANNEL_ID")
+                    if storage_id:
+                        try:
+                            sent_p = await ctx.bot.send_photo(storage_id, photo=BufferedInputFile(raw_bytes, filename="tmdb.jpg"))
+                            fid = sent_p.photo[-1].file_id
+                            thumb_mid = sent_p.message_id
+                        except Exception:
+                            pass
+        except Exception:
+            thumb_url = p_url
+        await state.update_data(dbm_thumb=thumb_url or p_url, dbm_thumb_fid=fid, dbm_thumb_mid=thumb_mid)
+        await _ask_title_step(call.message, state, edit_mode=True)
+
     @ctx.bot_router.callback_query(DbMatcherState.waiting_thumb, F.data == "dbm_skip_thumb")
     async def cb_dbm_skip_thumb(call: types.CallbackQuery, state: FSMContext):
         await state.update_data(dbm_thumb="", dbm_thumb_fid="", dbm_thumb_mid=None)
@@ -1094,11 +1304,9 @@ def setup(ctx):
         if message.from_user.id not in ctx.ADMIN_IDS:
             return
         if message.photo:
-            fid = message.photo[-1].file_id
-            is_p = True
+            fid, is_p = message.photo[-1].file_id, True
         elif message.document and (message.document.mime_type or "").startswith("image/"):
-            fid = message.document.file_id
-            is_p = False
+            fid, is_p = message.document.file_id, False
         else:
             await message.reply("⚠️ অনুগ্রহ করে একটি ছবি পাঠান অথবা Skip চাপুন।")
             return
@@ -1118,8 +1326,7 @@ def setup(ctx):
                     thumb_mid = c.message_id
                 else:
                     s = await ctx.bot.send_photo(storage_id, photo=fid)
-                    fid = s.photo[-1].file_id
-                    thumb_mid = s.message_id
+                    fid, thumb_mid = s.photo[-1].file_id, s.message_id
             except Exception:
                 pass
 
@@ -1132,6 +1339,9 @@ def setup(ctx):
         req_uid = data.get("dbm_req_uid")
         ctype = data.get("dbm_ctype", "movie")
         raw_parts = data.get("dbm_parts") or []
+        from_missing = bool(data.get("dbm_from_missing"))
+        m_g_key = str(data.get("dbm_missing_g_key") or "")
+        m_admin_uid = data.get("dbm_missing_admin_uid")
         await state.clear()
 
         if not raw_parts:
@@ -1212,9 +1422,7 @@ def setup(ctx):
                 ]])
                 await ctx.bot.send_message(
                     int(req_uid),
-                    f"🎉 <b>সুখবর! আপনার রিকোয়েস্ট করা মুভিটি আপলোড হয়েছে!</b>\n\n"
-                    f"🎬 <b>#{next_serial:02d} {html.escape(title)}</b>\n"
-                    f"👇 নিচের বাটনে চাপ দিয়ে এখনই দেখুন:",
+                    f"🎉 <b>সুখবর! আপনার রিকোয়েস্ট করা মুভিটি আপলোড হয়েছে!</b>\n\n🎬 <b>#{next_serial:02d} {html.escape(title)}</b>\n👇 নিচের বাটনে চাপ দিয়ে এখনই দেখুন:",
                     parse_mode="HTML", reply_markup=kb
                 )
             except Exception:
@@ -1224,12 +1432,23 @@ def setup(ctx):
             f"🎉 <b>সফলভাবে পোস্ট হয়েছে!</b>\n\n"
             f"🎬 <b>#{next_serial:02d} {html.escape(title)}</b>\n"
             f"📦 মোট ফাইল: <b>{len(final_parts)} টি</b>\n"
-            f"✅ মিনি অ্যাপ, নোটিফিকেশন চ্যানেল ও রিকোয়েস্ট করা ইউজারকে জানানো হয়েছে!"
+            f"✅ মিনি অ্যাপ ও নোটিফিকেশন চ্যানেলে পাঠানো হয়েছে!"
         )
         if edit_mode:
             await target_msg.edit_text(done_txt, parse_mode="HTML")
         else:
             await target_msg.reply(done_txt, parse_mode="HTML")
+
+        # Auto-remove from Missing Year Queue and show next missing movie automatically!
+        if from_missing and m_admin_uid:
+            queue = list(await ctx.get_data("smart_db_matcher", f"missing_q_{m_admin_uid}", []) or [])
+            if m_g_key:
+                queue = [q for q in queue if q.get("g_key") != m_g_key]
+            elif queue:
+                queue.pop(0)
+            await ctx.set_data("smart_db_matcher", f"missing_q_{m_admin_uid}", queue)
+            await asyncio.sleep(0.8)
+            await _show_next_missing_movie(int(m_admin_uid))
 
     @ctx.bot_router.callback_query(DbMatcherState.waiting_title, F.data == "dbm_use_title_lang")
     async def cb_dbm_use_title_lang(call: types.CallbackQuery, state: FSMContext):
@@ -1296,9 +1515,7 @@ def setup(ctx):
                         if len(r_title) < 2:
                             continue
 
-                        await ctx.set_data("smart_db_matcher", f"reqmeta_{req_id}", {
-                            "user_id": r_uid, "name": r_name, "title": r_title
-                        })
+                        await ctx.set_data("smart_db_matcher", f"reqmeta_{req_id}", {"user_id": r_uid, "name": r_name, "title": r_title})
 
                         kws = _extract_keywords(r_title)
                         already_live = None
@@ -1312,23 +1529,14 @@ def setup(ctx):
                                     kb_u = InlineKeyboardMarkup(inline_keyboard=[[
                                         InlineKeyboardButton(text="🎬 এখনই দেখুন", web_app=WebAppInfo(url=f"{ctx.mini_app_url}?vid={str(already_live['_id'])}"))
                                     ]])
-                                    await ctx.bot.send_message(
-                                        int(r_uid),
-                                        f"💡 <b>{html.escape(already_live['title'])}</b> ইতিমধ্যেই আমাদের অ্যাপে রয়েছে! নিচের বাটনে চাপুন 👇",
-                                        parse_mode="HTML", reply_markup=kb_u
-                                    )
+                                    await ctx.bot.send_message(int(r_uid), f"💡 <b>{html.escape(already_live['title'])}</b> ইতিমধ্যেই আমাদের অ্যাপে রয়েছে! 👇", parse_mode="HTML", reply_markup=kb_u)
                                 except Exception:
                                     pass
                             kb_a = InlineKeyboardMarkup(inline_keyboard=[[
                                 InlineKeyboardButton(text="💬 রিপ্লাই দিন", callback_data=f"dbm_rep:{req_id}"),
                                 InlineKeyboardButton(text="✅ ডান / রিমুভ", callback_data=f"dbm_done:{req_id}")
                             ]])
-                            txt_a = (
-                                f"📩 <b>নতুন মুভি রিকোয়েস্ট:</b>\n"
-                                f"👤 ইউজার: <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n"
-                                f"🎬 খুঁজেছে: <b>{html.escape(r_title)}</b>\n\n"
-                                f"💡 <i>মিনি অ্যাপে ({html.escape(already_live['title'])}) পাওয়া গেছে ও ইউজারকে লিংক পাঠানো হয়েছে।</i>"
-                            )
+                            txt_a = f"📩 <b>নতুন মুভি রিকোয়েস্ট:</b>\n👤 {html.escape(r_name)} (<code>{r_uid}</code>)\n🎬 <b>{html.escape(r_title)}</b>\n\n💡 <i>অ্যাপে পাওয়া গেছে ও ইউজারকে পাঠানো হয়েছে।</i>"
                             await _send_admin_alert(poster_url, txt_a, kb_a)
                             continue
 
@@ -1337,14 +1545,9 @@ def setup(ctx):
                         if matches:
                             files_data = _serialize_matched_files(matches)
                             match_doc = {
-                                "req_id": req_id,
-                                "req_user_id": r_uid,
-                                "req_user_name": r_name,
-                                "req_title": r_title,
-                                "req_lang": req_lang,
-                                "files": files_data,
-                                "selected": list(range(len(files_data))),
-                                "status": "pending"
+                                "req_id": req_id, "req_user_id": r_uid, "req_user_name": r_name,
+                                "req_title": r_title, "req_lang": req_lang,
+                                "files": files_data, "selected": list(range(len(files_data))), "status": "pending"
                             }
                             await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
                             await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_match_count": len(files_data)}})
@@ -1483,6 +1686,8 @@ async def on_startup(ctx):
     try:
         await index_col.create_index([("channel_id", 1), ("message_id", 1)], unique=True)
         await index_col.create_index("search_text")
+        await index_col.create_index("year")
+        await index_col.create_index([("search_text", "text")], name="search_text_txt")
     except Exception:
         pass
 
