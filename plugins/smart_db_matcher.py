@@ -16,8 +16,8 @@ from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramF
 PLUGIN_META = {
     "id": "smart_db_matcher",
     "name": "🗄️ Smart DB Auto-Matcher",
-    "version": "1.9",
-    "description": "১০০% স্ট্রিক্ট টাইটেল ম্যাচিং সহ /missing, /upgrade, ওয়েব সিরিজ অল-এপিসোড, TMDB পোস্টার ও কুইক রিপ্লাই।",
+    "version": "2.0",
+    "description": "১০০% স্ট্রিক্ট টাইটেল ম্যাচিং সহ /missing, /upgrade, স্মার্ট ওয়েব সিরিজ (সিজন/রেঞ্জ/কমপ্লিট/কোয়ালিটি), TMDB পোস্টার ও কুইক রিপ্লাই।",
     "default_enabled": True,
     "ui_slot": "profile_tools",
     "config_schema": [
@@ -116,7 +116,7 @@ def _extract_clean_movie_title(file_name: str, caption: str, year_hint: str = ""
     s = re.sub(r"[._|]+", " ", s)
     s = re.sub(r"@[A-Za-z0-9_]+", " ", s)
     s = CAPTION_PREFIX_RE.sub("", s)
-    m_se = re.search(r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|season\s*\d+|episode\s*\d+)\b", s)
+    m_se = re.search(r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|season\s*\d+|episode\s*\d+|ep\s*\d+)\b", s)
     if m_se and m_se.start() >= 2:
         s = s[:m_se.start()]
     if year_hint:
@@ -124,7 +124,6 @@ def _extract_clean_movie_title(file_name: str, caption: str, year_hint: str = ""
         if m_y and m_y.start() >= 2:
             s = s[:m_y.start()]
     else:
-        # Strip trailing release year only when title words appear before it (keeps movies named "1917" / "2012")
         all_yrs = list(re.finditer(r"\b(19[6-9]\d|20[0-3]\d)\b", s))
         if all_yrs and all_yrs[-1].start() >= 3:
             s = s[:all_yrs[-1].start()]
@@ -139,25 +138,21 @@ def _extract_clean_movie_title(file_name: str, caption: str, year_hint: str = ""
     return clean_title, (key or clean_title.lower())
 
 def _analyze_title_tokens(raw_title: str, explicit_year: str = "") -> tuple:
-    # Returns (norm_title_without_year, year_str, tokens_without_year, non_year_nums)
     norm = _normalize_text(raw_title)
     raw_tokens = [ROMAN_SEQUEL_MAP.get(t, t) for t in norm.split() if t]
     yr = str(explicit_year or "").strip()
 
     year_indices = [i for i, t in enumerate(raw_tokens) if re.fullmatch(r"(19[6-9]\d|20[0-3]\d)", t)]
     if yr and yr in raw_tokens:
-        # Remove release year only if other tokens exist (so "2012" movie still works)
         other = [t for t in raw_tokens if t != yr]
         if other:
             raw_tokens = other
     elif not yr and year_indices and len(raw_tokens) > 1:
-        # Use last 4-digit year as release year if title words come before it
         last_yi = year_indices[-1]
         if last_yi > 0:
             yr = raw_tokens[last_yi]
             raw_tokens = raw_tokens[:last_yi] + raw_tokens[last_yi + 1:]
 
-    # Strip trailing/inline pure quality/audio noise words if any slipped through
     clean_tokens = [t for t in raw_tokens if t not in {"mkv", "mp4", "avi", "hd", "fhd", "4k", "1080p", "720p", "480p"}]
     if not clean_tokens:
         clean_tokens = raw_tokens
@@ -193,25 +188,21 @@ def _score_title_match(query_title: str, query_year: str, cand_title: str, cand_
     if not q_tokens or not c_tokens:
         return 0.0
 
-    # Strict release year check (allow at most ±1 year edge cases, otherwise 0)
     if q_yr and c_yr:
         diff_yr = abs(int(q_yr) - int(c_yr))
         if diff_yr > 1:
             return 0.0
 
-    # Strict sequel / number verification ("Pushpa 2" != "Pushpa", "Pushpa" != "Pushpa 2")
     if q_nums and not q_nums.issubset(c_nums):
         return 0.0
 
     q_sig = [w for w in q_tokens if w not in TITLE_CONNECTOR_WORDS] or list(q_tokens)
     c_sig = [w for w in c_tokens if w not in TITLE_CONNECTOR_WORDS] or list(c_tokens)
 
-    # Every significant word of the query MUST exist in candidate's title
     for qw in q_sig:
         if not _token_matches(qw, c_tokens):
             return 0.0
 
-    # Exact match
     if q_norm == c_norm:
         score = 100.0
     elif q_sig == c_sig:
@@ -224,11 +215,9 @@ def _score_title_match(query_title: str, query_year: str, cand_title: str, cand_
 
         score = (seq_ratio * 45.0) + (sig_cov * 45.0) + (10.0 if ordered else 0.0)
 
-        # Subtitle bonus (e.g. "Pushpa 2" -> "Pushpa 2 The Rule", "Ink Master" -> "Ink Master Grudge Match")
         if starts_phrase and (len(q_sig) >= 2 or q_nums):
             score = max(score, 86.0)
 
-        # Chapter / Part connector handling (e.g. "KGF 2" -> "KGF Chapter 2")
         if q_nums and q_nums == c_nums and ordered:
             c_no_conn = [w for w in c_sig if w not in SEQUEL_CONNECTOR_WORDS]
             if c_no_conn == q_sig:
@@ -236,7 +225,6 @@ def _score_title_match(query_title: str, query_year: str, cand_title: str, cand_
             else:
                 score += 12.0
 
-        # Penalize if candidate has sequel digits (2..9) that user did NOT ask for ("Pushpa" vs "Pushpa 2")
         extra_seq_nums = {n for n in (c_nums - q_nums) if n in {"2", "3", "4", "5", "6", "7", "8", "9"}}
         if extra_seq_nums:
             score -= 35.0
@@ -253,29 +241,118 @@ def _score_doc_match(query_title: str, query_year: str, doc: dict) -> float:
     doc_yr = str(doc.get("year") or "") if doc.get("year") else ""
     best = 0.0
 
-    # 1) Pre-computed clean_title if present
     if doc.get("clean_title"):
         best = max(best, _score_title_match(query_title, query_year, doc["clean_title"], doc_yr))
 
-    # 2) Extracted clean title from file_name
     fn = (doc.get("file_name") or "").strip()
     fn_base = re.sub(r"\.[a-z0-9]{2,4}$", "", fn, flags=re.I).strip()
     if fn and not GENERIC_FILENAME_RE.match(fn_base):
         ct_fn, _ = _extract_clean_movie_title(fn, "", "")
         best = max(best, _score_title_match(query_title, query_year, ct_fn, doc_yr))
 
-    # 3) First 1-2 title lines of caption (ignoring promo footer lines)
     cap = doc.get("caption") or ""
     for cap_ln in _pick_caption_title_lines(cap):
         ct_cap, _ = _extract_clean_movie_title("", cap_ln, "")
         best = max(best, _score_title_match(query_title, query_year, ct_cap, doc_yr))
 
-    # 4) Fallback display_name if nothing above matched
     if best == 0.0 and doc.get("display_name"):
         ct_dn, _ = _extract_clean_movie_title(doc["display_name"], "", "")
         best = max(best, _score_title_match(query_title, query_year, ct_dn, doc_yr))
 
     return best
+
+def _smart_parse_series_info(file_name: str, caption: str, detect_se_fn) -> dict:
+    raw = f"{file_name or ''} {caption or ''}".strip()
+    cleaned = re.sub(
+        r"(?i)\b(?:2160p|1440p|1080p|720p|480p|360p|240p|x264|x265|h264|h265|10bit|8bit|dd5|19[6-9]\d|20[0-3]\d)\b",
+        " ",
+        raw
+    )
+
+    # 1) Season number
+    season_num = 0
+    m_s = re.search(
+        r"(?i)(?:^|[\s._\-\[\(\|])s(?:eason)?[\s._\-]*0*(\d{1,2})(?=[\s._\-\]\)\|]|e\d|ep\d|complete|full|pack|all|$)",
+        cleaned
+    )
+    if m_s:
+        season_num = int(m_s.group(1))
+
+    # 2) Episode Range / Combined Pack (e.g. Ep 01-05, S01E01-E05, Ep 5 to 8, S01 01-05)
+    ep_start, ep_end = 0, 0
+    m_rng = re.search(
+        r"(?i)(?:e|ep|episodes?|part)[\s._\-]*0*(\d{1,3})[\s._]*(?:-|to|–|—|&)[\s._]*(?:e|ep|episodes?|part)?[\s._\-]*0*(\d{1,3})\b",
+        cleaned
+    )
+    if not m_rng and season_num > 0:
+        m_rng = re.search(
+            r"(?i)\bs(?:eason)?[\s._\-]*0*\d{1,2}[\s._\-\[\(]+0*(\d{1,3})\s*(?:-|to|–|—)\s*0*(\d{1,3})\b",
+            cleaned
+        )
+    if m_rng:
+        a, b = int(m_rng.group(1)), int(m_rng.group(2))
+        if 1 <= a < b <= 250 and (b - a) <= 120:
+            ep_start, ep_end = a, b
+
+    # 3) Complete Season detection
+    is_complete = bool(re.search(
+        r"(?i)\b(?:complete[\s._\-]*season|season[\s._\-]*\d{1,2}[\s._\-]*(?:complete|full|pack|all|zip|combined)|"
+        r"s\d{1,2}[\s._\-]*(?:complete|full|pack|all|zip|combined)|full[\s._\-]*season|all[\s._\-]*episodes?|"
+        r"season[\s._\-]*complete|complete[\s._\-]*pack)\b",
+        cleaned
+    ))
+    if not is_complete and season_num > 0 and ep_end == 0:
+        if re.search(r"(?i)\bcomplete\b", cleaned) and not re.search(r"(?i)\b(?:e|ep|episode)[\s._\-]*0*\d{1,3}\b", cleaned):
+            is_complete = True
+
+    # 4) Single Episode detection
+    s_det, e_det, comp_det = detect_se_fn(file_name or "", caption or "")
+    if season_num <= 0 and s_det > 0:
+        season_num = s_det
+
+    if is_complete:
+        ep_start, ep_end = 0, 0
+    elif ep_end == 0:
+        if e_det > 0:
+            ep_start = e_det
+        else:
+            m_ep = re.search(
+                r"(?i)(?:^|[\s._\-\[\(\|]|s\d{1,2}[\s._\-]*)(?:e|ep|episode)[\s._\-]*0*(\d{1,3})(?=[\s._\-\]\)\|]|$)",
+                cleaned
+            )
+            if m_ep:
+                val = int(m_ep.group(1))
+                if 1 <= val <= 350:
+                    ep_start = val
+            elif comp_det:
+                is_complete = True
+
+    if season_num <= 0:
+        season_num = 1
+
+    is_pack = is_complete or (ep_end > ep_start)
+    if is_complete:
+        title = f"📦 Season {season_num:02d} Complete"
+        short_tag = f"S{season_num:02d} Complete"
+    elif ep_end > ep_start:
+        title = f"📦 Ep {ep_start:02d}-{ep_end:02d}"
+        short_tag = f"S{season_num:02d} Ep{ep_start:02d}-{ep_end:02d}"
+    elif ep_start > 0:
+        title = f"Episode {ep_start:02d}"
+        short_tag = f"S{season_num:02d}E{ep_start:02d}"
+    else:
+        title = f"Season {season_num:02d} File"
+        short_tag = f"S{season_num:02d}"
+
+    return {
+        "season": season_num,
+        "ep_start": ep_start,
+        "ep_end": ep_end,
+        "is_complete": is_complete,
+        "is_pack": is_pack,
+        "title": title,
+        "short_tag": short_tag
+    }
 
 def _is_series_file(file_name: str, caption: str, detect_se_fn) -> bool:
     s_num, e_num, is_comp = detect_se_fn(file_name, caption)
@@ -366,15 +443,12 @@ def _detect_requested_language(query: str) -> str:
     return ""
 
 def _parse_missing_filter(arg_text: str) -> tuple:
-    # Returns (year_str, filter_code, clean_movie_name, raw_name_without_year)
     raw = (arg_text or "").strip()
     yr = ""
-    # Extract release year only when standalone OR preceded by another word (keeps "/missing 2012" as movie name if alone)
     yr_matches = list(re.finditer(r"\b(19[6-9]\d|20[0-3]\d)\b", raw))
     if yr_matches:
         tokens_all = raw.split()
         if len(tokens_all) == 1:
-            # Pure year command like "/missing 2024"
             yr = yr_matches[0].group(1)
         elif yr_matches[-1].start() >= 2:
             yr = yr_matches[-1].group(1)
@@ -821,25 +895,98 @@ def setup(ctx):
         await call.answer()
 
     # ---------------- STRICT LIVE APP & DB INDEX MATCHING HELPERS ----------------
-    def _serialize_matched_files(matches: list, max_items: int = 35) -> list:
+    def _serialize_matched_files(matches: list, max_items: int = 80) -> list:
         files_data = []
         for m in matches[:max_items]:
-            lb, lt = _detect_language(m.get("file_name", ""), m.get("caption", ""))
+            fn = m.get("file_name", "")
+            cap = m.get("caption", "")
+            lb, lt = _detect_language(fn, cap)
+            is_ser = _is_series_file(fn, cap, detect_se_fn)
+            s_info = _smart_parse_series_info(fn, cap, detect_se_fn) if is_ser else {}
             files_data.append({
                 "channel_id": m["channel_id"],
                 "message_id": m["message_id"],
                 "file_id": m["file_id"],
-                "file_name": m.get("file_name", ""),
-                "caption": m.get("caption", ""),
+                "file_name": fn,
+                "caption": cap,
                 "display_name": m.get("display_name", "Video"),
                 "file_size": m.get("file_size", 0),
                 "duration": m.get("duration", 0),
                 "quality": m.get("quality", ""),
                 "quality_rank": m.get("quality_rank", 0),
                 "lang_badge": lb,
-                "lang_tag": lt
+                "lang_tag": lt,
+                "is_series": is_ser,
+                "season": s_info.get("season", 0),
+                "ep_start": s_info.get("ep_start", 0),
+                "ep_end": s_info.get("ep_end", 0),
+                "is_complete": bool(s_info.get("is_complete", False)),
+                "is_pack": bool(s_info.get("is_pack", False)),
+                "series_title": s_info.get("title", ""),
+                "short_tag": s_info.get("short_tag", "")
             })
         return files_data
+
+    def _build_series_parts_clean(raw_parts: list, existing_parts: list = None) -> tuple:
+        clean_part = main_ns["clean_part_for_db"]
+        parts = list(existing_parts or [])
+        nxt_num = max((int(p.get("part_num", 0)) for p in parts), default=0) + 1
+        added_lbls = []
+
+        for raw_p in raw_parts:
+            fn = raw_p.get("file_name", "")
+            cap = raw_p.get("caption", "")
+            s_info = _smart_parse_series_info(fn, cap, detect_se_fn)
+            q_val = str(raw_p.get("quality") or "").strip()
+            q_rank = int(raw_p.get("quality_rank") or 0)
+            title = s_info["title"]
+
+            item = clean_part({
+                "file_id": raw_p["file_id"],
+                "message_id": raw_p["message_id"],
+                "file_size": raw_p.get("file_size", 0),
+                "duration": raw_p.get("duration", 0),
+                "quality": q_val,
+                "quality_rank": q_rank,
+                "part_num": nxt_num,
+                "title": title,
+                "season": s_info["season"],
+                "ep_num": 0 if s_info["is_complete"] else s_info["ep_start"],
+                "is_season_complete": bool(s_info["is_complete"]),
+            })
+            # Preserve exact parsed metadata even if clean_part_for_db alters defaults
+            item["part_num"] = nxt_num
+            item["title"] = title
+            item["season"] = s_info["season"]
+            item["ep_num"] = 0 if s_info["is_complete"] else s_info["ep_start"]
+            item["is_season_complete"] = bool(s_info["is_complete"])
+            item["quality"] = q_val
+            item["quality_rank"] = q_rank
+            item["_ep_end"] = s_info["ep_end"]
+            parts.append(item)
+            added_lbls.append(f"{s_info['short_tag']}{' (' + q_val + ')' if q_val else ''}")
+            nxt_num += 1
+
+        def _sort_key(p):
+            s = int(p.get("season") or 1)
+            is_c = 0 if p.get("is_season_complete") else 1
+            ep_s = int(p.get("ep_num") or 9999)
+            ep_e = int(p.get("_ep_end") or ep_s)
+            m_rng = re.search(r"Ep\s*0*(\d+)\s*-\s*0*(\d+)", str(p.get("title") or ""))
+            if m_rng:
+                ep_s = int(m_rng.group(1))
+                ep_e = int(m_rng.group(2))
+            qr = int(p.get("quality_rank") or 9999)
+            return (s, is_c, ep_s, ep_e, qr, int(p.get("message_id") or 0))
+
+        parts.sort(key=_sort_key)
+        for i, p in enumerate(parts, start=1):
+            p.pop("_ep_end", None)
+            p["part_num"] = i
+
+        all_complete = len(parts) > 0 and all(bool(p.get("is_season_complete")) for p in parts)
+        s_mode = "season_complete" if all_complete else "auto"
+        return parts, added_lbls, s_mode
 
     async def _find_matching_live_video(title_query: str, year_hint: str = "", only_published: bool = False):
         q_norm, q_yr, q_tokens, _ = _analyze_title_tokens(title_query, year_hint)
@@ -873,7 +1020,7 @@ def setup(ctx):
 
         base_filter = {"channel_id": {"$in": db_chs}} if db_chs else {}
         and_conds = [{"search_text": {"$regex": _whole_word_regex(w), "$options": "i"}} for w in q_sig[:6]]
-        raw_docs = await index_col.find({**base_filter, "$and": and_conds}).limit(80).to_list(80)
+        raw_docs = await index_col.find({**base_filter, "$and": and_conds}).limit(150).to_list(150)
 
         scored = []
         for m in raw_docs:
@@ -888,30 +1035,25 @@ def setup(ctx):
             sc, m = item
             lb, lt = _detect_language(m.get("file_name", ""), m.get("caption", ""))
             lang_prio = 0 if (req_lang and (req_lang.lower() in lt.lower() or req_lang.lower() in lb.lower())) else (0 if (not req_lang and any(x in lt.lower() for x in ("hindi", "bangla", "dual"))) else 1)
-            # Round score to bucket of 5 so exact-tier quality & language priority still sort nicely
             return (-round(sc / 5.0), lang_prio, m.get("quality_rank") or 9999, -(m.get("message_id", 0)))
 
         scored.sort(key=_sort_key)
-        return [m for _, m in scored[:15]]
+        return [m for _, m in scored[:30]]
 
     async def _search_index_for_title(title: str, p_cfg: dict, cfg: dict, year_hint: str = "") -> tuple:
         db_chs = _get_configured_channel_ids(p_cfg)
         req_lang = _detect_requested_language(title)
 
-        # Clean noise/language words for primary title matching
         _, parsed_yr, clean_name, raw_no_yr = _parse_missing_filter(title)
         eff_year = year_hint or parsed_yr
 
-        # 1) Try exact/raw title first (handles titles like "Hindi Medium", "English Vinglish")
         matches = []
         if raw_no_yr:
             matches = await _strict_query_index(raw_no_yr, eff_year, db_chs, req_lang)
 
-        # 2) If raw had language/filter suffix like "Ink Master Hindi", try cleaned title "Ink Master"
         if not matches and clean_name and clean_name.lower() != raw_no_yr.lower():
             matches = await _strict_query_index(clean_name, eff_year, db_chs, req_lang)
 
-        # 3) Groq AI fallback ONLY for non-ASCII (e.g. Bangla) or misspelled titles — STILL strictly verified!
         if not matches and p_cfg.get("ai_match", True) and cfg.get("groq_api_keys"):
             call_groq = main_ns.get("call_groq_chat")
             if callable(call_groq):
@@ -928,7 +1070,7 @@ def setup(ctx):
                     if ai_clean and len(ai_clean) >= 2 and ai_clean.lower() not in {(clean_name or "").lower(), (raw_no_yr or "").lower()}:
                         matches = await _strict_query_index(ai_clean, eff_year, db_chs, req_lang)
 
-        return matches[:15], req_lang
+        return matches[:30], req_lang
 
     async def _pull_all_series_episodes(clean_title: str, base_files: list, db_chs: list, year_hint: str = "") -> list:
         has_ep = any(_is_series_file(f.get("file_name", ""), f.get("caption", ""), detect_se_fn) for f in base_files)
@@ -941,7 +1083,7 @@ def setup(ctx):
         base_f = {"channel_id": {"$in": db_chs}} if db_chs else {}
         and_c = [{"search_text": {"$regex": _whole_word_regex(w), "$options": "i"}} for w in q_sig[:5]]
         try:
-            more_docs = await index_col.find({**base_f, "$and": and_c}).limit(80).to_list(80)
+            more_docs = await index_col.find({**base_f, "$and": and_c}).limit(250).to_list(250)
         except Exception:
             return base_files
         merged = {(f["channel_id"], f["message_id"]): f for f in base_files}
@@ -950,11 +1092,19 @@ def setup(ctx):
             if k not in merged and _score_doc_match(q_norm, q_yr, m) >= MIN_MATCH_SCORE:
                 merged[k] = m
         all_docs = list(merged.values())
+
         def _ep_sort_key(m):
-            s_num, e_num, _ = detect_se_fn(m.get("file_name", ""), m.get("caption", ""))
-            return (s_num or 1, e_num or 9999, m.get("quality_rank") or 9999, m.get("message_id") or 0)
+            si = _smart_parse_series_info(m.get("file_name", ""), m.get("caption", ""), detect_se_fn)
+            return (
+                si["season"],
+                0 if si["is_complete"] else 1,
+                si["ep_start"] or 9999,
+                si["ep_end"] or si["ep_start"] or 9999,
+                m.get("quality_rank") or 9999,
+                m.get("message_id") or 0
+            )
         all_docs.sort(key=_ep_sort_key)
-        return all_docs[:35]
+        return all_docs[:80]
 
     async def _fetch_year_docs(year_str: str, db_chs: list) -> list:
         base_f = {"channel_id": {"$in": db_chs}} if db_chs else {}
@@ -974,7 +1124,6 @@ def setup(ctx):
         wait_txt = f"🔍 <b>'{html.escape(shown_q)}'</b> ডাটাবেস চ্যানেল ও অ্যাপে যাচাই করা হচ্ছে..."
         wait_m = await (reply_target.reply(wait_txt, parse_mode="HTML") if reply_target else ctx.bot.send_message(admin_uid, wait_txt, parse_mode="HTML"))
 
-        # Check if full raw title (e.g. "Hindi Medium") matches directly first
         matches, req_lang = [], ""
         eff_title = movie_name or raw_no_yr
         eff_flt = flt
@@ -1009,9 +1158,9 @@ def setup(ctx):
             filtered_docs = full_docs
             flt_note = f"\n⚠️ <i>সরাসরি '{eff_flt.upper()}' ট্যাগ পাওয়া যায়নি—তাই এই টাইটেলের পাওয়া সবগুলো ফাইল দেখানো হলো:</i>"
 
-        files_data = _serialize_matched_files(filtered_docs, max_items=35)
+        files_data = _serialize_matched_files(filtered_docs, max_items=80)
+        is_series = any(f.get("is_series") for f in files_data)
 
-        # Strict live app check
         existing_vid = await _find_matching_live_video(eff_title, yr, only_published=False)
 
         if upgrade_only and not existing_vid:
@@ -1032,6 +1181,14 @@ def setup(ctx):
         quals = " • ".join(dict.fromkeys(f["quality"] for f in files_data if f.get("quality"))) or "HD"
         rate_str = f" • ⭐ {rating}" if rating else ""
 
+        seasons_found = sorted({f["season"] for f in files_data if f.get("season", 0) > 0})
+        packs_cnt = sum(1 for f in files_data if f.get("is_pack"))
+        series_line = ""
+        if is_series:
+            s_txt = ", ".join(f"S{s:02d}" for s in seasons_found) if seasons_found else "S01"
+            p_txt = f" • 📦 প্যাক/কমপ্লিট: <b>{packs_cnt}টি</b>" if packs_cnt else ""
+            series_line = f"\n📺 সিজন: <b>{s_txt}</b>{p_txt}"
+
         fake_req_id = str(ObjectId())
         is_up_mode = bool(upgrade_only and existing_vid)
         match_doc = {
@@ -1045,6 +1202,7 @@ def setup(ctx):
             "missing_poster_url": poster_url,
             "files": files_data,
             "selected": list(range(len(files_data))),
+            "vpage": 0,
             "status": "pending"
         }
         await ctx.set_data("smart_db_matcher", f"match_{fake_req_id}", match_doc)
@@ -1068,7 +1226,7 @@ def setup(ctx):
 
         cap = (
             f"🎬 <b>{html.escape(display_title)}</b>{rate_str}\n"
-            f"📦 ডাটাবেসে পাওয়া গেছে: <b>{len(files_data)}টি Video ফাইল</b>\n"
+            f"📦 ডাটাবেসে পাওয়া গেছে: <b>{len(files_data)}টি Video ফাইল</b>{series_line}\n"
             f"🗣️ ভাষা: <b>{html.escape(langs or '❓ অজানা')}</b>\n"
             f"🎞️ কোয়ালিটি: <code>{html.escape(quals)}</code>"
             f"{exists_note}{flt_note}\n\n"
@@ -1110,7 +1268,7 @@ def setup(ctx):
                 continue
             if g_key not in groups:
                 groups[g_key] = {"clean_title": clean_t, "g_key": g_key, "files": []}
-            if len(groups[g_key]["files"]) < 35:
+            if len(groups[g_key]["files"]) < 80:
                 groups[g_key]["files"].append(m)
 
         queue = []
@@ -1131,7 +1289,7 @@ def setup(ctx):
             g["files"].sort(key=lambda x: ((x.get("quality_rank") or 9999), -(x.get("message_id") or 0)))
             queue.append({
                 "g_key": g_key, "clean_title": g["clean_title"], "year": year_str, "flt": flt,
-                "files": _serialize_matched_files(g["files"][:35], max_items=35)
+                "files": _serialize_matched_files(g["files"][:80], max_items=80)
             })
 
         await ctx.set_data("smart_db_matcher", f"missing_q_{admin_uid}", queue)
@@ -1152,8 +1310,8 @@ def setup(ctx):
         _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
         db_chs = _get_configured_channel_ids(p_cfg)
         full_docs = await _pull_all_series_episodes(clean_t, item["files"], db_chs, year_hint=year_str)
-        files_data = _serialize_matched_files(full_docs, max_items=35)
-        is_series = any(_is_series_file(f.get("file_name", ""), f.get("caption", ""), detect_se_fn) for f in files_data)
+        files_data = _serialize_matched_files(full_docs, max_items=80)
+        is_series = any(f.get("is_series") for f in files_data)
 
         tmdb_key = await _get_tmdb_key()
         tmdb_info = await _lookup_tmdb_poster(clean_t, year_str, tmdb_key)
@@ -1169,7 +1327,7 @@ def setup(ctx):
             "req_lang": flt.title() if flt in ("hindi", "bangla", "english", "dual") else "",
             "from_missing": True, "missing_g_key": item["g_key"], "missing_admin_uid": admin_uid,
             "missing_poster_url": poster_url, "files": files_data,
-            "selected": list(range(len(files_data))), "status": "pending"
+            "selected": list(range(len(files_data))), "vpage": 0, "status": "pending"
         }
         await ctx.set_data("smart_db_matcher", f"match_{fake_req_id}", match_doc)
 
@@ -1217,17 +1375,14 @@ def setup(ctx):
         if message.from_user.id not in ctx.ADMIN_IDS: return
         yr, flt, movie_name, raw_no_yr = _parse_missing_filter(command.args or "")
 
-        # 1) Direct Movie/Series Name Search (e.g. /missing Ink Master Hindi or /missing Dark Web)
         if movie_name or (raw_no_yr and not yr):
             await _start_named_missing_search(message.from_user.id, movie_name or raw_no_yr, raw_no_yr, yr, flt, reply_target=message, upgrade_only=False)
             return
 
-        # 2) Year Queue (e.g. /missing 2024 or /missing 2024 hindi)
         if yr:
             await _start_missing_year_flow(message.from_user.id, yr, flt, reply_target=message)
             return
 
-        # 3) Empty /missing -> Show Quick Year & Language Menu
         cur_yr = datetime.now().year
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=f"📅 {cur_yr} (সব)", callback_data=f"dbm_ms_yr:{cur_yr}:all"), InlineKeyboardButton(text=f"📅 {cur_yr - 1} (সব)", callback_data=f"dbm_ms_yr:{cur_yr - 1}:all")],
@@ -1299,7 +1454,7 @@ def setup(ctx):
             clean_t, g_key = _extract_clean_movie_title(m.get("file_name", ""), m.get("caption", ""), year_str)
             if g_key in skipped_up: continue
             if g_key not in groups: groups[g_key] = {"clean_title": clean_t, "g_key": g_key, "files": []}
-            if len(groups[g_key]["files"]) < 20: groups[g_key]["files"].append(m)
+            if len(groups[g_key]["files"]) < 30: groups[g_key]["files"].append(m)
 
         queue = []
         for g_key, g in groups.items():
@@ -1336,7 +1491,7 @@ def setup(ctx):
                 "g_key": g_key, "target_vid_id": str(matched_live["_id"]),
                 "target_serial": matched_live.get("serial_num", 0), "target_title": matched_live.get("title", g["clean_title"]),
                 "target_thumb": matched_live.get("thumbnail", ""), "existing_summary": " • ".join(p.get("title", "") for p in existing_parts[:5]),
-                "year": year_str, "files": _serialize_matched_files(new_upgrade_files, max_items=12)
+                "year": year_str, "files": _serialize_matched_files(new_upgrade_files, max_items=20)
             })
 
         await ctx.set_data("smart_db_matcher", f"upgrade_q_{admin_uid}", queue)
@@ -1354,7 +1509,7 @@ def setup(ctx):
             "req_id": fake_req_id, "req_user_id": 0, "req_user_name": f"Upgrade #{item['target_serial']:02d}",
             "req_title": item["target_title"], "req_lang": "", "is_upgrade": True,
             "upgrade_vid_id": item["target_vid_id"], "upgrade_g_key": item["g_key"], "upgrade_admin_uid": admin_uid,
-            "files": files_data, "selected": list(range(len(files_data))), "status": "pending"
+            "files": files_data, "selected": list(range(len(files_data))), "vpage": 0, "status": "pending"
         }
         await ctx.set_data("smart_db_matcher", f"match_{fake_req_id}", match_doc)
 
@@ -1526,29 +1681,71 @@ def setup(ctx):
         files = match_doc["files"]
         sel = set(match_doc["selected"])
         req_lang = match_doc.get("req_lang", "")
+        is_series = any(f.get("is_series") for f in files)
+
         btns, lines = [], []
-        show_files = files[:30]
-        use_compact = len(show_files) > 10
+        use_compact = len(files) > 10
+        page_size = 24 if use_compact else 10
+        total_pages = max(1, (len(files) + page_size - 1) // page_size)
+        vpage = max(0, min(int(match_doc.get("vpage", 0)), total_pages - 1))
+        start_i = vpage * page_size
+        end_i = min(len(files), start_i + page_size)
+
+        # Quick Select Filter Row for Series / Multi-quality lists
+        if len(files) > 2:
+            avail_quals = []
+            for f in files:
+                qv = str(f.get("quality") or "").strip()
+                if qv and qv not in avail_quals:
+                    avail_quals.append(qv)
+            q_row = [InlineKeyboardButton(text="✅ সব", callback_data=f"dbm_qsel:{req_id}:all"), InlineKeyboardButton(text="❌ বাদ", callback_data=f"dbm_qsel:{req_id}:none")]
+            for qv in avail_quals[:3]:
+                q_row.append(InlineKeyboardButton(text=f"🎯 {qv}", callback_data=f"dbm_qsel:{req_id}:q_{qv}"))
+            btns.append(q_row)
+            if is_series and any(f.get("is_pack") for f in files):
+                btns.append([
+                    InlineKeyboardButton(text="📦 শুধু Pack/Complete", callback_data=f"dbm_qsel:{req_id}:pack"),
+                    InlineKeyboardButton(text="🎞️ শুধু Single Ep", callback_data=f"dbm_qsel:{req_id}:single")
+                ])
 
         row_buf = []
-        for idx, f in enumerate(show_files):
+        for idx in range(start_i, end_i):
+            f = files[idx]
             mark = "✅" if idx in sel else "❌"
             q_val = f.get("quality") or ""
-            lb = f.get("lang_badge") or "❓"
             sz = round(f.get("file_size", 0))
-            meta_str = " | ".join(x for x in [q_val, lb] if x)
-            lines.append(f"<b>{idx+1}.</b> {html.escape(f['display_name'][:48])} • <b>{html.escape(lb)}</b> ({sz}MB)")
+            if f.get("is_series") and f.get("short_tag"):
+                s_tag = f["short_tag"]
+                meta_lbl = f"{s_tag} • {q_val}" if q_val else s_tag
+                lines.append(f"<b>{idx+1}.</b> {html.escape(meta_lbl)} ({sz}MB)")
+                btn_lbl = f"{mark} #{idx+1} {s_tag} {q_val} ({sz}M)".strip()
+            else:
+                lb = f.get("lang_badge") or "❓"
+                meta_str = " | ".join(x for x in [q_val, lb] if x)
+                lines.append(f"<b>{idx+1}.</b> {html.escape(f['display_name'][:48])} • <b>{html.escape(lb)}</b> ({sz}MB)")
+                btn_lbl = f"{mark} #{idx+1} {q_val or ''} ({sz}M)"
+
             if use_compact:
-                row_buf.append(InlineKeyboardButton(text=f"{mark} #{idx+1} {q_val or ''} ({sz}M)"[:22], callback_data=f"dbm_tog:{req_id}:{idx}"))
+                row_buf.append(InlineKeyboardButton(text=btn_lbl[:28], callback_data=f"dbm_tog:{req_id}:{idx}"))
                 if len(row_buf) == 2:
                     btns.append(row_buf); row_buf = []
             else:
+                lbl_full = f"{mark} {idx+1}. [{meta_lbl if f.get('is_series') and f.get('short_tag') else meta_str}] ({sz}MB)"
                 btns.append([
-                    InlineKeyboardButton(text=f"{mark} {idx+1}. [{meta_str}] ({sz}MB)"[:46], callback_data=f"dbm_tog:{req_id}:{idx}"),
+                    InlineKeyboardButton(text=lbl_full[:46], callback_data=f"dbm_tog:{req_id}:{idx}"),
                     InlineKeyboardButton(text="👁️ দেখুন", callback_data=f"dbm_prev:{req_id}:{idx}")
                 ])
         if row_buf:
             btns.append(row_buf)
+
+        if total_pages > 1:
+            p_row = []
+            if vpage > 0:
+                p_row.append(InlineKeyboardButton(text="◀️ আগের পাতা", callback_data=f"dbm_vpage:{req_id}:{vpage - 1}"))
+            p_row.append(InlineKeyboardButton(text=f"📄 {vpage + 1}/{total_pages}", callback_data="dbm_noop"))
+            if vpage < total_pages - 1:
+                p_row.append(InlineKeyboardButton(text="পরের পাতা ▶️", callback_data=f"dbm_vpage:{req_id}:{vpage + 1}"))
+            btns.append(p_row)
 
         if match_doc.get("is_upgrade"):
             btns.append([
@@ -1568,9 +1765,54 @@ def setup(ctx):
             ])
 
         lang_hint = f" (🎯 ইউজার চেয়েছে: <b>{html.escape(req_lang)}</b>)" if req_lang else ""
-        hdr = "➕ <b>আপগ্রেড ফাইল যাচাই করুন:</b>" if match_doc.get("is_upgrade") else "🔍 <b>ফাইল ও ভাষা যাচাই করুন:</b>"
-        txt = f"{hdr}\n🎬 <b>{html.escape(match_doc['req_title'])}</b>{lang_hint}\n👤 {html.escape(match_doc['req_user_name'])}\n\n{chr(10).join(lines)[:2800]}\n\n<i>ভুল ফাইল থাকলে ট্যাপ করে ❌ করুন 👇</i>"
+        hdr = "➕ <b>আপগ্রেড ফাইল যাচাই করুন:</b>" if match_doc.get("is_upgrade") else "🔍 <b>ফাইল ও কোয়ালিটি যাচাই করুন:</b>"
+        txt = f"{hdr}\n🎬 <b>{html.escape(match_doc['req_title'])}</b>{lang_hint}\n👤 {html.escape(match_doc['req_user_name'])} • সিলেক্টেড: <b>{len(sel)}/{len(files)} টি</b>\n\n{chr(10).join(lines)[:2800]}\n\n<i>বাটনে ট্যাপ করে ✅/❌ পরিবর্তন করুন 👇</i>"
         return txt, InlineKeyboardMarkup(inline_keyboard=btns)
+
+    @ctx.bot_router.callback_query(F.data == "dbm_noop")
+    async def cb_dbm_noop(call: types.CallbackQuery):
+        await call.answer()
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_vpage:"))
+    async def cb_dbm_vpage(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS: return
+        _, req_id, pg_s = call.data.split(":", 2)
+        match_doc = await ctx.get_data("smart_db_matcher", f"match_{req_id}")
+        if not match_doc or match_doc.get("status") == "done":
+            await call.answer("⚠️ ইতিমধ্যেই সম্পন্ন বা বাতিল হয়েছে!", show_alert=True); return
+        match_doc["vpage"] = int(pg_s)
+        await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
+        txt, kb = _build_verify_ui(match_doc)
+        await _safe_update_msg(call.message, txt, kb, long_text_new_msg=True)
+        await call.answer()
+
+    @ctx.bot_router.callback_query(F.data.startswith("dbm_qsel:"))
+    async def cb_dbm_qsel(call: types.CallbackQuery):
+        if call.from_user.id not in ctx.ADMIN_IDS: return
+        _, req_id, flt_key = call.data.split(":", 2)
+        match_doc = await ctx.get_data("smart_db_matcher", f"match_{req_id}")
+        if not match_doc or match_doc.get("status") == "done":
+            await call.answer("⚠️ ইতিমধ্যেই সম্পন্ন বা বাতিল হয়েছে!", show_alert=True); return
+        files = match_doc.get("files") or []
+        if flt_key == "all":
+            new_sel = list(range(len(files)))
+        elif flt_key == "none":
+            new_sel = []
+        elif flt_key == "pack":
+            new_sel = [i for i, f in enumerate(files) if f.get("is_pack")]
+        elif flt_key == "single":
+            new_sel = [i for i, f in enumerate(files) if not f.get("is_pack")]
+        elif flt_key.startswith("q_"):
+            target_q = flt_key[2:].strip().lower()
+            new_sel = [i for i, f in enumerate(files) if str(f.get("quality") or "").strip().lower() == target_q]
+        else:
+            new_sel = list(match_doc.get("selected") or [])
+
+        match_doc["selected"] = new_sel
+        await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
+        txt, kb = _build_verify_ui(match_doc)
+        await _safe_update_msg(call.message, txt, kb, long_text_new_msg=True)
+        await call.answer(f"✅ {len(new_sel)}টি ফাইল সিলেক্ট হয়েছে!")
 
     @ctx.bot_router.callback_query(F.data.startswith("dbm_recheck:"))
     async def cb_dbm_recheck(call: types.CallbackQuery):
@@ -1585,8 +1827,8 @@ def setup(ctx):
             await call.answer("❌ এখনো ডাটাবেসে এই নামের কোনো ম্যাচ পাওয়া যায়নি!", show_alert=True); return
         db_chs = _get_configured_channel_ids(p_cfg)
         full_m = await _pull_all_series_episodes(req.get("title", ""), matches, db_chs)
-        files_data = _serialize_matched_files(full_m, max_items=35)
-        match_doc = {"req_id": req_id, "req_user_id": req.get("user_id"), "req_user_name": req.get("name", "User"), "req_title": req.get("title", ""), "req_lang": req_lang, "files": files_data, "selected": list(range(len(files_data))), "status": "pending"}
+        files_data = _serialize_matched_files(full_m, max_items=80)
+        match_doc = {"req_id": req_id, "req_user_id": req.get("user_id"), "req_user_name": req.get("name", "User"), "req_title": req.get("title", ""), "req_lang": req_lang, "files": files_data, "selected": list(range(len(files_data))), "vpage": 0, "status": "pending"}
         await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
         await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_match_count": len(files_data)}})
         txt, kb = _build_verify_ui(match_doc)
@@ -1641,7 +1883,8 @@ def setup(ctx):
             await call.answer("❌ ফাইল পাওয়া যায়নি!", show_alert=True); return
         f = match_doc["files"][idx]
         try:
-            await ctx.bot.copy_message(chat_id=call.from_user.id, from_chat_id=f["channel_id"], message_id=f["message_id"], caption=f"👁️ <b>প্রিভিউ #{idx+1}:</b> {html.escape(f['display_name'])}\n🗣️ {html.escape(f.get('lang_badge') or '❓')} • 📦 {f.get('file_size', 0)} MB", parse_mode="HTML")
+            tag_info = f"{f.get('short_tag') or f['display_name']} • {f.get('quality') or 'HD'}"
+            await ctx.bot.copy_message(chat_id=call.from_user.id, from_chat_id=f["channel_id"], message_id=f["message_id"], caption=f"👁️ <b>প্রিভিউ #{idx+1}:</b> {html.escape(tag_info)}\n📦 {f.get('file_size', 0)} MB", parse_mode="HTML")
             await call.answer("✅ প্রিভিউ পাঠানো হয়েছে!")
         except Exception as ex:
             await call.answer(f"❌ প্রিভিউ পাঠানো যায়নি: {str(ex)[:60]}", show_alert=True)
@@ -1676,7 +1919,7 @@ def setup(ctx):
         if not storage_id:
             await call.answer("❌ STORAGE_CHANNEL_ID সেট করা নেই!", show_alert=True); return
 
-        await _safe_update_msg(call.message, "⏳ বাছাই করা ফাইলগুলো Storage Channel-এ কপি করা হচ্ছে...")
+        await _safe_update_msg(call.message, f"⏳ বাছাই করা {len(sel)}টি ফাইল Storage Channel-এ কপি করা হচ্ছে...")
         await call.answer()
 
         copied_parts, sel_langs = [], []
@@ -1709,19 +1952,15 @@ def setup(ctx):
             ctype = vid.get("content_type", "movie")
             parts = list(vid.get("parts", []))
             added_lbls = []
+            s_mode = vid.get("series_mode") or "auto"
+
             if ctype == "movie":
                 upsert_movie, clean_part = main_ns["upsert_movie_part"], main_ns["clean_part_for_db"]
                 for p in copied_parts:
                     parts, al, _ = upsert_movie(parts, clean_part({**p, "part_num": 1, "title": ""}), sort_parts=True)
                     added_lbls.append(al)
             elif ctype == "series":
-                append_series, sort_series = main_ns["append_series_part"], main_ns["sort_series_parts_order"]
-                cur_s = max((p.get("season", 0) for p in parts), default=0) or 1
-                ep_cur = max((p.get("ep_num", p.get("part_num", 0)) for p in parts if p.get("season", 0) == cur_s), default=0) + 1
-                for p in copied_parts:
-                    parts, al, cur_s, ep_cur = append_series(parts, p, vid.get("series_mode") or "auto", cur_s, ep_cur)
-                    added_lbls.append(al)
-                parts = sort_series(parts)
+                parts, added_lbls, s_mode = _build_series_parts_clean(copied_parts, existing_parts=parts)
             else:
                 clean_part, fmt_title = main_ns["clean_part_for_db"], main_ns["format_part_title"]
                 nxt = max((p.get("part_num", 0) for p in parts), default=0) + 1
@@ -1730,7 +1969,10 @@ def setup(ctx):
                     item["title"] = fmt_title(ctype, nxt, item.get("quality", ""), item.get("file_size", 0))
                     added_lbls.append(item["title"]); parts.append(clean_part(item)); nxt += 1
 
-            await ctx.videos_col.update_one({"_id": vid["_id"]}, {"$set": {"parts": parts}})
+            update_fields = {"parts": parts}
+            if ctype == "series":
+                update_fields["series_mode"] = s_mode
+            await ctx.videos_col.update_one({"_id": vid["_id"]}, {"$set": update_fields})
             ctx.clear_feed_cache()
             match_doc["status"] = "done"
             await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
@@ -1742,7 +1984,7 @@ def setup(ctx):
                 await ctx.set_data("smart_db_matcher", f"upgrade_q_{u_uid}", u_q)
 
             await call.message.answer(
-                f"✅ <b>কোয়ালিটি আপগ্রেড সম্পন্ন!</b>\n🎬 <b>#{vid.get('serial_num', 0):02d} {html.escape(vid.get('title', ''))}</b>\n➕ যুক্ত হয়েছে: <b>{html.escape(', '.join(added_lbls))}</b>",
+                f"✅ <b>কোয়ালিটি আপগ্রেড সম্পন্ন!</b>\n🎬 <b>#{vid.get('serial_num', 0):02d} {html.escape(vid.get('title', ''))}</b>\n➕ যুক্ত হয়েছে: <b>{html.escape(', '.join(added_lbls[:15]))}</b>",
                 parse_mode="HTML"
             )
             if u_uid:
@@ -1883,14 +2125,12 @@ def setup(ctx):
             await (target_msg.edit_text(txt) if edit_mode else target_msg.reply(txt)); return
 
         upsert_movie, clean_part, fmt_title = main_ns["upsert_movie_part"], main_ns["clean_part_for_db"], main_ns["format_part_title"]
+        s_mode = ""
         if ctype == "movie":
             final_parts = []
             for p in raw_parts: final_parts, _, _ = upsert_movie(final_parts, clean_part({**p, "part_num": 1, "title": ""}), sort_parts=True)
         elif ctype == "series":
-            append_series, sort_series = main_ns["append_series_part"], main_ns["sort_series_parts_order"]
-            final_parts, cur_s, ep_cur = [], 1, 1
-            for p in raw_parts: final_parts, _, cur_s, ep_cur = append_series(final_parts, p, "auto", cur_s, ep_cur)
-            final_parts = sort_series(final_parts)
+            final_parts, _, s_mode = _build_series_parts_clean(raw_parts)
         else:
             final_parts = []
             for i, p in enumerate(raw_parts, start=1):
@@ -1902,7 +2142,7 @@ def setup(ctx):
         next_serial = (last_v["serial_num"] + 1) if last_v else 1
         doc = {
             "serial_num": next_serial, "title": title, "content_type": ctype,
-            "series_mode": "auto" if ctype == "series" else "",
+            "series_mode": s_mode if ctype == "series" else "",
             "category": data.get("dbm_cat", ""), "category_name": data.get("dbm_cat_name", ""),
             "is_18": bool(data.get("dbm_is18", False)), "thumbnail": data.get("dbm_thumb", ""),
             "thumb_file_id": data.get("dbm_thumb_fid", ""), "thumb_msg_id": data.get("dbm_thumb_mid"),
@@ -1999,8 +2239,8 @@ def setup(ctx):
                         if matches:
                             db_chs = _get_configured_channel_ids(p_cfg)
                             full_m = await _pull_all_series_episodes(clean_name or raw_no_yr or r_title, matches, db_chs, year_hint=parsed_yr)
-                            files_data = _serialize_matched_files(full_m, max_items=35)
-                            match_doc = {"req_id": req_id, "req_user_id": r_uid, "req_user_name": r_name, "req_title": r_title, "req_lang": req_lang, "files": files_data, "selected": list(range(len(files_data))), "status": "pending"}
+                            files_data = _serialize_matched_files(full_m, max_items=80)
+                            match_doc = {"req_id": req_id, "req_user_id": r_uid, "req_user_name": r_name, "req_title": r_title, "req_lang": req_lang, "files": files_data, "selected": list(range(len(files_data))), "vpage": 0, "status": "pending"}
                             await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
                             await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_match_count": len(files_data)}})
                             langs_found = ", ".join(dict.fromkeys(f["lang_badge"] for f in files_data if f.get("lang_badge")))
