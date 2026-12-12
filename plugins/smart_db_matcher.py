@@ -682,7 +682,6 @@ async def _lookup_tmdb_poster(title: str, year: str, api_key: str, is_series: bo
                 r = await client.get(f"https://api.themoviedb.org/3/{ep}/{tmdb_id}/images", headers=headers, params=params)
                 if r.status_code == 200:
                     bds = (r.json() or {}).get("backdrops") or []
-                    # Prioritize backdrops with title/language or high rating
                     bds.sort(key=lambda x: (0 if x.get("iso_639_1") in ("en", "hi", "bn") else 1, -float(x.get("vote_average") or 0), -int(x.get("width") or 0)))
                     for bd in bds:
                         fp = bd.get("file_path") or ""
@@ -804,19 +803,16 @@ def _generate_16x9_youtube_thumb(raw_bytes: bytes, title: str, rating: float = 0
     W, H = 1280, 720
     src = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
 
-    # 1) Blurred dark cinematic 16:9 background
     bg = ImageOps.fit(src.convert("RGB"), (W, H), method=Image.Resampling.LANCZOS)
     bg = bg.filter(ImageFilter.GaussianBlur(radius=28)).convert("RGBA")
     dark_overlay = Image.new("RGBA", (W, H), (8, 12, 26, 175))
     bg = Image.alpha_composite(bg, dark_overlay)
 
-    # 2) Check if source is already landscape or portrait
     is_portrait = src.height >= src.width
     ascii_title = re.sub(r"[^\x20-\x7E]+", " ", str(title or "")).strip()
     ascii_title = re.sub(r"\s+", " ", ascii_title)
 
     if is_portrait and len(ascii_title) >= 2:
-        # Place crisp framed poster on left + sleek title & badge on right
         p_h = 620
         p_w = max(240, min(460, int(src.width * (p_h / max(1, src.height)))))
         poster = src.resize((p_w, p_h), Image.Resampling.LANCZOS)
@@ -839,12 +835,10 @@ def _generate_16x9_youtube_thumb(raw_bytes: bytes, title: str, rating: float = 0
         f_title = _load_pil_font(56)
         f_sub = _load_pil_font(28)
 
-        # Top badge pill
         badge_txt = f"TMDB {rating}  |  FULL HD" if rating > 0 else "FULL HD  |  STREAM NOW"
         draw.rounded_rectangle((tx, 155, tx + 360, 206), radius=24, fill=(34, 211, 238, 230))
         draw.text((tx + 24, 166), badge_txt, font=f_badge, fill=(7, 10, 20, 255))
 
-        # Word-wrap ASCII title into max 3 lines
         words = ascii_title.split()
         lines, cur = [], ""
         for w_tok in words:
@@ -867,11 +861,9 @@ def _generate_16x9_youtube_thumb(raw_bytes: bytes, title: str, rating: float = 0
             draw.text((tx, ty), ln, font=f_title, fill=(255, 255, 255, 255))
             ty += 74
 
-        # Bottom watch pill
         draw.rounded_rectangle((tx, min(580, ty + 28), tx + 270, min(638, ty + 86)), radius=28, fill=(244, 63, 94, 235))
         draw.text((tx + 34, min(592, ty + 40)), "WATCH NOW  >", font=f_sub, fill=(255, 255, 255, 255))
     else:
-        # Center framed image on blurred 16:9 canvas (safe for Bangla-only titles or wide images)
         scale = min((W - 80) / max(1, src.width), (H - 60) / max(1, src.height))
         nw, nh = max(100, int(src.width * scale)), max(100, int(src.height * scale))
         fg = src.resize((nw, nh), Image.Resampling.LANCZOS)
@@ -1571,7 +1563,8 @@ def setup(ctx):
             f"নিচ থেকে ১ ক্লিকে যাচাই ও আপলোড করুন 👇"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=btns)
-        preview_photo = backdrop_url or poster_url
+        # First preview always shows Original TMDB Poster (if available)
+        preview_photo = poster_url or backdrop_url
         try:
             if preview_photo:
                 await ctx.bot.send_photo(admin_uid, photo=preview_photo, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
@@ -1711,7 +1704,8 @@ def setup(ctx):
                 [InlineKeyboardButton(text="⏭️ স্কিপ / লিস্ট থেকে সরান", callback_data=f"dbm_ms_skip:{fake_req_id}"), InlineKeyboardButton(text="🛑 কিউ বন্ধ করুন", callback_data="dbm_ms_stop")]
             ])
 
-            preview_photo = backdrop_url or poster_url
+            # First preview always shows Original TMDB Poster (if available)
+            preview_photo = poster_url or backdrop_url
             try:
                 if preview_photo: await ctx.bot.send_photo(admin_uid, photo=preview_photo, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
                 else: await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
@@ -2413,8 +2407,8 @@ def setup(ctx):
 
         if bd_url:
             rows.append([InlineKeyboardButton(text="🎞️ TMDB ১৬:৯ থাম্বনেইল ব্যবহার করুন", callback_data="dbm_use_tmdb_bd")])
-        elif p_url:
-            rows.append([InlineKeyboardButton(text="🖼️ TMDB পোস্টারটাই ব্যবহার করুন", callback_data="dbm_use_tmdb_thumb")])
+        if p_url:
+            rows.append([InlineKeyboardButton(text="🖼️ TMDB অরিজিনাল পোস্টার ব্যবহার করুন", callback_data="dbm_use_tmdb_thumb")])
 
         if len(choices) >= 2:
             rows.append([InlineKeyboardButton(text=f"🖼️ {len(choices)}টি থাম্বনেইল গ্যালারি দেখুন ও বাছাই করুন", callback_data="dbm_pick_gallery")])
@@ -2461,7 +2455,6 @@ def setup(ctx):
                 ctype = (r.headers.get("content-type") or "").lower()
                 if r.status_code == 200 and len(r.content) > 800 and ("image" in ctype or url.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))):
                     return r.content
-                # Fallback verify via PIL in case server didn't send image content-type
                 if r.status_code == 200 and len(r.content) > 800:
                     try:
                         from PIL import Image
@@ -2483,7 +2476,6 @@ def setup(ctx):
             if cat_obj: await state.update_data(dbm_cat=cat_obj["id"], dbm_cat_name=cat_obj["name"], dbm_is18=bool(cat_obj.get("is_18", False)))
 
         data = await state.get_data()
-        # If user request didn't fetch TMDB backdrops yet, fetch now!
         if not data.get("dbm_missing_backdrop_url") and not data.get("dbm_missing_poster_url"):
             tmdb_key = await _get_tmdb_key()
             if tmdb_key and data.get("dbm_req_title"):
@@ -2526,7 +2518,7 @@ def setup(ctx):
         txt = f"✏️ এখন মুভির <b>Title</b> লিখুন{lang_note}\n(অথবা নিচের রেডি বাটনে চাপুন):"
         await (target_msg.edit_text(txt, parse_mode="HTML", reply_markup=kb) if edit_mode else target_msg.reply(txt, parse_mode="HTML", reply_markup=kb))
 
-    async def _apply_url_as_thumb(target_msg, state: FSMContext, img_url: str, edit_mode: bool, label: str = "ছবি"):
+    async def _apply_url_as_thumb(target_msg, state: FSMContext, img_url: str, edit_mode: bool):
         raw_bytes = await _download_image_bytes(img_url)
         thumb_url, fid, thumb_mid = "", "", None
         if raw_bytes:
@@ -2552,7 +2544,7 @@ def setup(ctx):
         p_url = str(data.get("dbm_missing_poster_url") or "").strip()
         if not p_url:
             await call.answer("পোস্টার পাওয়া যায়নি!", show_alert=True); return
-        await call.message.edit_text("⏳ TMDB পোস্টার প্রসেসিং ও সেভ হচ্ছে...")
+        await call.message.edit_text("⏳ TMDB অরিজিনাল পোস্টার প্রসেসিং ও সেভ হচ্ছে...")
         await call.answer()
         await _apply_url_as_thumb(call.message, state, p_url, edit_mode=True)
 
