@@ -16,8 +16,8 @@ from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramF
 PLUGIN_META = {
     "id": "smart_db_matcher",
     "name": "🗄️ Smart DB Auto-Matcher",
-    "version": "2.1",
-    "description": "১০০% স্ট্রিক্ট টাইটেল ম্যাচিং সহ /missing, /upgrade, স্মার্ট ওয়েব সিরিজ (সিজন/রেঞ্জ/কমপ্লিট/কোয়ালিটি), অটো ডুপ্লিকেট ব্লকার ও কুইক রিপ্লাই।",
+    "version": "2.2",
+    "description": "১০০% স্ট্রিক্ট টাইটেল ম্যাচিং সহ /missing (বাংলা/হিন্দি/সব), /upgrade, স্মার্ট ওয়েব সিরিজ, উন্নত TMDB পোস্টার ও ডুপ্লিকেট ব্লকার।",
     "default_enabled": True,
     "ui_slot": "profile_tools",
     "config_schema": [
@@ -40,11 +40,15 @@ MIN_MATCH_SCORE = 72.0
 LIVE_MATCH_SCORE = 75.0
 
 STOP_WORDS = {
-    "movie", "movies", "full", "hd", "hindi", "hin", "bangla", "bengali", "dubbed", "dub",
-    "english", "eng", "tamil", "telugu", "dual", "audio", "sub", "esub",
+    "movie", "movies", "full", "hd", "fhd", "uhd", "hindi", "hin", "bangla", "bengali", "beng",
+    "bangladeshi", "kolkata", "tollywood", "dubbed", "dub", "english", "eng", "tamil", "telugu",
+    "dual", "audio", "sub", "esub", "esubs", "hcsub", "bsub", "msub",
     "download", "video", "series", "web", "season", "episode", "please",
     "plz", "pls", "vai", "bhai", "bro", "sir", "upload", "need", "want",
-    "মুভি", "ভিডিও", "সিরিজ", "চাই", "দিন", "দেন", "ভাই", "আপলোড", "করুন", "হিন্দি", "বাংলা", "ইংলিশ"
+    "hoichoi", "chorki", "bongo", "svf", "addatimes", "bioscope", "toffee",
+    "netflix", "nf", "amzn", "amazon", "prime", "dsnp", "hotstar", "zee5", "jiocinema", "sonyliv",
+    "hq", "org", "original", "cleaned", "extended", "unrated", "remastered", "prehd", "hdts",
+    "মুভি", "ছবি", "ভিডিও", "সিরিজ", "নাটক", "চাই", "দিন", "দেন", "ভাই", "আপলোড", "করুন", "হিন্দি", "বাংলা", "ইংলিশ", "কলকাতা"
 }
 
 TITLE_CONNECTOR_WORDS = {"the", "a", "an", "of", "and", "in", "on", "at", "to", "for", "with"}
@@ -52,16 +56,23 @@ SEQUEL_CONNECTOR_WORDS = {"part", "chapter", "vol", "volume", "ep", "episode"}
 ROMAN_SEQUEL_MAP = {"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8"}
 
 NOISE_TOKENS_RE = re.compile(
-    r"(?i)\b(?:4k|2160p|1440p|1080p|720p|480p|360p|240p|fhd|hdrip|hdcam|camrip|predvd|dvdscr|"
-    r"web[\s\-]*dl|webrip|bluray|brrip|x264|x265|hevc|10bit|aac|dd5|atmos|esub|esubs|hcsub|"
-    r"hindi|hin|bangla|bengali|english|eng|tamil|tam|telugu|tel|malayalam|kannada|korean|"
-    r"dual[\s\-]*audio|multi[\s\-]*audio|dubbed|uncut|full[\s\-]*movie|mkv|mp4|avi|sample|"
+    r"(?i)\b(?:4k|2160p|1440p|1080p|720p|480p|360p|240p|fhd|uhd|hdrip|hdcam|camrip|predvd|prehd|hdts|telesync|dvdscr|"
+    r"web[\s\-]*dl|webrip|bluray|brrip|x264|x265|h264|h265|hevc|10bit|8bit|aac|dd5|atmos|esub|esubs|hcsub|bsub|msub|"
+    r"hindi|hin|bangla|bengali|beng|bangladeshi|kolkata|tollywood|english|eng|tamil|tam|telugu|tel|malayalam|kannada|korean|"
+    r"hoichoi|chorki|bongo|svf|addatimes|bioscope|toffee|nf|amzn|dsnp|zee5|jiocinema|sonyliv|mx|ullu|"
+    r"dual[\s\-]*audio|multi[\s\-]*audio|dubbed|uncut|extended|unrated|remastered|original|org|cleaned|"
+    r"full[\s\-]*movie|movie|movies|natok|telefilm|mkv|mp4|avi|sample|hq|v2|1cd|"
     r"s\d{1,2}e\d{1,3}|s\d{1,2}|e\d{1,3}|ep\d{1,3}|part\s*\d+|season\s*\d+|episode\s*\d+)\b"
 )
 
 GENERIC_FILENAME_RE = re.compile(r"^(?:vid|video|img|mov|file|document)[\s_\-\d]*$", flags=re.I)
-CAPTION_PREFIX_RE = re.compile(r"(?i)^(?:movie|film|series|web\s*series|title|name)\s*[:\-–—]+\s*")
+CAPTION_PREFIX_RE = re.compile(r"(?i)^(?:movie|film|series|web\s*series|title|name|মুভি|ছবি|নাম|সিরিজ|নাটক)\s*[:\-–—]+\s*")
 PROMO_LINE_RE = re.compile(r"(?i)(?:join\s+our|subscribe|telegram|t\.me/|download\s+link|more\s+movies|requested\s+by|upload\s+by)")
+
+_BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+
+def _bn_to_en_digits(text: str) -> str:
+    return (text or "").translate(_BN_DIGITS)
 
 def _collapse_dotted_acronyms(text: str) -> str:
     return re.sub(
@@ -71,7 +82,8 @@ def _collapse_dotted_acronyms(text: str) -> str:
     )
 
 def _normalize_text(text: str) -> str:
-    s = _collapse_dotted_acronyms((text or "").lower())
+    s = _bn_to_en_digits(text or "")
+    s = _collapse_dotted_acronyms(s.lower())
     s = re.sub(r"['’`]", "", s)
     s = re.sub(r"[._\-|/\[\](){}:;,+!?~*\"#]+", " ", s)
     return re.sub(r"\s+", " ", s).strip()
@@ -111,7 +123,8 @@ def _extract_clean_movie_title(file_name: str, caption: str, year_hint: str = ""
     if not raw or GENERIC_FILENAME_RE.match(base_no_ext):
         cap_lines = _pick_caption_title_lines(caption)
         raw = cap_lines[0] if cap_lines else ((caption or "").splitlines()[0] if caption else raw)
-    s = re.sub(r"\.[a-z0-9]{2,4}$", "", raw, flags=re.I)
+    s = _bn_to_en_digits(raw)
+    s = re.sub(r"\.[a-z0-9]{2,4}$", "", s, flags=re.I)
     s = _collapse_dotted_acronyms(s)
     s = re.sub(r"[._|]+", " ", s)
     s = re.sub(r"@[A-Za-z0-9_]+", " ", s)
@@ -131,14 +144,18 @@ def _extract_clean_movie_title(file_name: str, caption: str, year_hint: str = ""
     s = re.sub(r"[\[\](){}\-]+", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
     clean_title = s[:75].strip() or "Untitled Movie"
-    key = re.sub(r"[^a-z0-9\s]", "", clean_title.lower()).strip()
+    # Keep both English alphanumeric AND Bangla Unicode letters in group key!
+    key = re.sub(r"[^a-z0-9\u0980-\u09FF\s]", "", clean_title.lower()).strip()
     key = re.sub(r"\s+", " ", key)
     if year_hint and key:
         key = f"{key} {year_hint}"
     return clean_title, (key or clean_title.lower())
 
-def _analyze_title_tokens(raw_title: str, explicit_year: str = "") -> tuple:
-    norm = _normalize_text(raw_title)
+def _analyze_title_tokens(raw_title: str, explicit_year: str = "", strip_noise: bool = False) -> tuple:
+    base_str = raw_title or ""
+    if strip_noise:
+        base_str = NOISE_TOKENS_RE.sub(" ", _bn_to_en_digits(base_str))
+    norm = _normalize_text(base_str)
     raw_tokens = [ROMAN_SEQUEL_MAP.get(t, t) for t in norm.split() if t]
     yr = str(explicit_year or "").strip()
 
@@ -154,6 +171,10 @@ def _analyze_title_tokens(raw_title: str, explicit_year: str = "") -> tuple:
             raw_tokens = raw_tokens[:last_yi] + raw_tokens[last_yi + 1:]
 
     clean_tokens = [t for t in raw_tokens if t not in {"mkv", "mp4", "avi", "hd", "fhd", "4k", "1080p", "720p", "480p"}]
+    if strip_noise:
+        core = [t for t in clean_tokens if t not in STOP_WORDS]
+        if core:
+            clean_tokens = core
     if not clean_tokens:
         clean_tokens = raw_tokens
 
@@ -181,9 +202,9 @@ def _is_ordered_subseq(sub_tokens: list, main_tokens: list) -> bool:
             idx += 1
     return idx == len(sub_tokens)
 
-def _score_title_match(query_title: str, query_year: str, cand_title: str, cand_year: str = "") -> float:
-    q_norm, q_yr, q_tokens, q_nums = _analyze_title_tokens(query_title, query_year)
-    c_norm, c_yr, c_tokens, c_nums = _analyze_title_tokens(cand_title, cand_year)
+def _score_title_match(query_title: str, query_year: str, cand_title: str, cand_year: str = "", strip_noise: bool = False) -> float:
+    q_norm, q_yr, q_tokens, q_nums = _analyze_title_tokens(query_title, query_year, strip_noise=strip_noise)
+    c_norm, c_yr, c_tokens, c_nums = _analyze_title_tokens(cand_title, cand_year, strip_noise=strip_noise)
 
     if not q_tokens or not c_tokens:
         return 0.0
@@ -262,14 +283,13 @@ def _score_doc_match(query_title: str, query_year: str, doc: dict) -> float:
     return best
 
 def _smart_parse_series_info(file_name: str, caption: str, detect_se_fn) -> dict:
-    raw = f"{file_name or ''} {caption or ''}".strip()
+    raw = _bn_to_en_digits(f"{file_name or ''} {caption or ''}".strip())
     cleaned = re.sub(
         r"(?i)\b(?:2160p|1440p|1080p|720p|480p|360p|240p|x264|x265|h264|h265|10bit|8bit|dd5|19[6-9]\d|20[0-3]\d)\b",
         " ",
         raw
     )
 
-    # 1) Season number
     season_num = 0
     m_s = re.search(
         r"(?i)(?:^|[\s._\-\[\(\|])s(?:eason)?[\s._\-]*0*(\d{1,2})(?=[\s._\-\]\)\|]|e\d|ep\d|complete|full|pack|all|$)",
@@ -278,7 +298,6 @@ def _smart_parse_series_info(file_name: str, caption: str, detect_se_fn) -> dict
     if m_s:
         season_num = int(m_s.group(1))
 
-    # 2) Episode Range / Combined Pack (e.g. Ep 01-05, S01E01-E05, Ep 5 to 8, S01 01-05)
     ep_start, ep_end = 0, 0
     m_rng = re.search(
         r"(?i)(?:e|ep|episodes?|part)[\s._\-]*0*(\d{1,3})[\s._]*(?:-|to|–|—|&)[\s._]*(?:e|ep|episodes?|part)?[\s._\-]*0*(\d{1,3})\b",
@@ -294,7 +313,6 @@ def _smart_parse_series_info(file_name: str, caption: str, detect_se_fn) -> dict
         if 1 <= a < b <= 250 and (b - a) <= 120:
             ep_start, ep_end = a, b
 
-    # 3) Complete Season detection
     is_complete = bool(re.search(
         r"(?i)\b(?:complete[\s._\-]*season|season[\s._\-]*\d{1,2}[\s._\-]*(?:complete|full|pack|all|zip|combined)|"
         r"s\d{1,2}[\s._\-]*(?:complete|full|pack|all|zip|combined)|full[\s._\-]*season|all[\s._\-]*episodes?|"
@@ -305,7 +323,6 @@ def _smart_parse_series_info(file_name: str, caption: str, detect_se_fn) -> dict
         if re.search(r"(?i)\bcomplete\b", cleaned) and not re.search(r"(?i)\b(?:e|ep|episode)[\s._\-]*0*\d{1,3}\b", cleaned):
             is_complete = True
 
-    # 4) Single Episode detection
     s_det, e_det, comp_det = detect_se_fn(file_name or "", caption or "")
     if season_num <= 0 and s_det > 0:
         season_num = s_det
@@ -366,8 +383,11 @@ def _detect_language(file_name: str, caption: str) -> tuple:
     norm = f" {_normalize_text(raw)} "
 
     has_hin = bool(re.search(r"(?i)(?:hindi|হিন্দি)", raw) or re.search(r"\bhin\b", norm))
-    has_ban = bool(re.search(r"(?i)(?:bangla|bengali|বাংলা)", raw) or re.search(r"\b(?:ban|ben)\b", norm))
-    has_eng = bool(re.search(r"(?i)english", raw) or re.search(r"\beng\b", norm))
+    has_ban = bool(
+        re.search(r"(?i)(?:bangla|bengali|bangladeshi|kolkata|tollywood|hoichoi|chorki|bongo|addatimes|svf|বাংলা|কলকাতা|হইচই|চরকি)", raw)
+        or re.search(r"\b(?:ban|ben|beng|bd|natok|telefilm)\b", norm)
+    )
+    has_eng = bool(re.search(r"(?i)(?:english|hollywood)", raw) or re.search(r"\beng\b", norm))
     has_tam = bool(re.search(r"\b(?:tamil|tam)\b", norm))
     has_tel = bool(re.search(r"\b(?:telugu|tel)\b", norm))
     has_mal = bool(re.search(r"\b(?:malayalam|mal)\b", norm))
@@ -377,7 +397,7 @@ def _detect_language(file_name: str, caption: str) -> tuple:
     has_chi = bool(re.search(r"\b(?:chinese|mandarin)\b", norm))
     has_pun = bool(re.search(r"\bpunjabi\b", norm))
     has_dual = bool(re.search(r"\b(?:dual\s*audio|multi\s*audio|dual)\b", norm))
-    has_sub = bool(re.search(r"\b(?:esub|esubs|eng\s*sub|subtitle|subtitles|hcsub|sub)\b", norm))
+    has_sub = bool(re.search(r"\b(?:esub|esubs|eng\s*sub|subtitle|subtitles|hcsub|bsub|msub|sub)\b", norm))
 
     lang_count = sum([has_hin, has_ban, has_eng, has_tam, has_tel, has_mal, has_kan, has_kor, has_jap, has_chi, has_pun])
 
@@ -393,10 +413,10 @@ def _detect_language(file_name: str, caption: str) -> tuple:
         return "🎧 Dual Audio", "Dual Audio"
 
     badge, tag = "", ""
-    if has_hin:
-        badge, tag = "🇮🇳 Hindi", "Hindi"
-    elif has_ban:
+    if has_ban:
         badge, tag = "🇧🇩 Bangla", "Bangla"
+    elif has_hin:
+        badge, tag = "🇮🇳 Hindi", "Hindi"
     elif has_eng:
         badge, tag = "🇺🇸 English", "English"
     elif has_tam:
@@ -428,7 +448,7 @@ def _detect_requested_language(query: str) -> str:
     q = f" {_normalize_text(query)} "
     if re.search(r"(?i)(?:hindi|হিন্দি)", query) or re.search(r"\bhin\b", q):
         return "Hindi"
-    if re.search(r"(?i)(?:bangla|bengali|বাংলা)", query) or re.search(r"\bban\b", q):
+    if re.search(r"(?i)(?:bangla|bengali|বাংলা)", query) or re.search(r"\b(?:ban|ben|beng)\b", q):
         return "Bangla"
     if re.search(r"(?i)(?:english|ইংলিশ)", query) or re.search(r"\beng\b", q):
         return "English"
@@ -443,7 +463,7 @@ def _detect_requested_language(query: str) -> str:
     return ""
 
 def _parse_missing_filter(arg_text: str) -> tuple:
-    raw = (arg_text or "").strip()
+    raw = _bn_to_en_digits((arg_text or "").strip())
     yr = ""
     yr_matches = list(re.finditer(r"\b(19[6-9]\d|20[0-3]\d)\b", raw))
     if yr_matches:
@@ -460,7 +480,7 @@ def _parse_missing_filter(arg_text: str) -> tuple:
 
     s_low = f" {rem_raw.lower()} "
     flt = "all"
-    if re.search(r"\b(?:bangla|bengali)\b|বাংলা", s_low):
+    if re.search(r"\b(?:bangla|bengali|beng)\b|বাংলা", s_low):
         flt = "bangla"
     elif re.search(r"\b(?:hindi|hin)\b|হিন্দি", s_low):
         flt = "hindi"
@@ -472,7 +492,7 @@ def _parse_missing_filter(arg_text: str) -> tuple:
         flt = "series"
 
     rem_no_flt = re.sub(
-        r"(?i)\b(?:hindi|hin|bangla|bengali|english|eng|dual(?:\s*audio)?|web[\s\-]*series|series|movie|movies)\b|হিন্দি|বাংলা|ইংলিশ|সিরিজ",
+        r"(?i)\b(?:hindi|hin|bangla|bengali|beng|english|eng|dual(?:\s*audio)?|web[\s\-]*series|series|movie|movies)\b|হিন্দি|বাংলা|ইংলিশ|সিরিজ",
         " ",
         rem_raw
     )
@@ -620,41 +640,108 @@ async def _safe_update_msg(msg: types.Message, text: str, kb=None, long_text_new
     except Exception:
         await msg.answer(text, parse_mode="HTML", reply_markup=kb)
 
-async def _lookup_tmdb_poster(title: str, year: str, api_key: str) -> dict:
+async def _lookup_tmdb_poster(title: str, year: str, api_key: str, is_series: bool = False) -> dict:
     if not api_key or not title:
         return {}
     key = api_key.strip()
     headers = {"Accept": "application/json"}
-    params = {"query": title, "include_adult": "false", "language": "en-US", "page": 1}
-    if year:
-        params["year"] = year
-    if len(key) > 45 and "." in key:
+    use_bearer = len(key) > 45 and "." in key
+    if use_bearer:
         headers["Authorization"] = f"Bearer {key}"
-    else:
-        params["api_key"] = key
+
+    clean_q, _ = _extract_clean_movie_title(title, "", year)
+    # Strip trailing leftover noise/stop words for cleaner TMDB query
+    q_words = [w for w in clean_q.split() if w.lower() not in {"bangla", "bengali", "hindi", "kolkata", "hoichoi", "chorki", "full", "movie"}]
+    search_q = " ".join(q_words).strip() or clean_q or title.strip()
+    has_bangla = bool(re.search(r"[\u0980-\u09FF]", search_q))
+
+    async def _search_ep(client: httpx.AsyncClient, endpoint: str, q_txt: str, yr_val: str, lang_val: str = "") -> list:
+        params = {"query": q_txt, "include_adult": "false", "page": 1}
+        if lang_val:
+            params["language"] = lang_val
+        if yr_val:
+            params["first_air_date_year" if endpoint == "tv" else "year"] = yr_val
+        if not use_bearer:
+            params["api_key"] = key
+        try:
+            r = await client.get(f"https://api.themoviedb.org/3/search/{endpoint}", headers=headers, params=params)
+            if r.status_code == 200:
+                return (r.json() or {}).get("results") or []
+        except Exception:
+            pass
+        return []
+
+    def _pick_best(results: list, media_kind: str) -> dict:
+        best_item, best_rank = None, -1.0
+        for item in results:
+            p_path = item.get("poster_path") or ""
+            if not p_path:
+                continue
+            t_name = (item.get("title") or item.get("name") or "").strip()
+            orig_name = (item.get("original_title") or item.get("original_name") or "").strip()
+            if not t_name:
+                continue
+            dt = item.get("release_date") or item.get("first_air_date") or ""
+            item_yr = dt[:4] if len(dt) >= 4 else ""
+
+            sc_t = _score_title_match(search_q, year, t_name, item_yr, strip_noise=True)
+            if orig_name:
+                sc_t = max(sc_t, _score_title_match(search_q, year, orig_name, item_yr, strip_noise=True))
+
+            yr_bonus = 0.0
+            if year and item_yr:
+                diff = abs(int(year) - int(item_yr))
+                if diff == 0:
+                    yr_bonus = 25.0
+                elif diff == 1:
+                    yr_bonus = 10.0
+                else:
+                    yr_bonus = -30.0
+
+            pop_bonus = min(8.0, float(item.get("popularity") or 0) * 0.15)
+            lang_bonus = 6.0 if item.get("original_language") in ("bn", "hi", "en") else 0.0
+            total = sc_t + yr_bonus + pop_bonus + lang_bonus
+            if total > best_rank:
+                best_rank = total
+                best_item = (item, t_name, item_yr, p_path)
+
+        if not best_item or best_rank < 35.0:
+            return {}
+        item, t_name, item_yr, p_path = best_item
+        yr_show = item_yr or year
+        rating = round(float(item.get("vote_average") or 0), 1)
+        return {
+            "title": f"{t_name} ({yr_show})" if (yr_show and yr_show not in t_name) else t_name,
+            "base_title": t_name,
+            "poster_url": f"https://image.tmdb.org/t/p/w500{p_path}",
+            "rating": rating
+        }
+
+    endpoints = ["tv", "movie"] if is_series else ["movie", "tv"]
+    lang_mode = "bn-BD" if has_bangla else "en-US"
 
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            r = await client.get("https://api.themoviedb.org/3/search/multi", headers=headers, params=params)
-            if r.status_code != 200 and year:
-                params.pop("year", None)
-                r = await client.get("https://api.themoviedb.org/3/search/multi", headers=headers, params=params)
-            if r.status_code != 200:
-                return {}
-            for item in (r.json() or {}).get("results") or []:
-                if item.get("media_type") not in ("movie", "tv"):
-                    continue
-                t_name = (item.get("title") or item.get("name") or "").strip()
-                p_path = item.get("poster_path") or ""
-                dt = item.get("release_date") or item.get("first_air_date") or ""
-                yr = dt[:4] if len(dt) >= 4 else year
-                rating = round(float(item.get("vote_average") or 0), 1)
-                if t_name and p_path:
-                    return {
-                        "title": f"{t_name} ({yr})" if (yr and yr not in t_name) else t_name,
-                        "poster_url": f"https://image.tmdb.org/t/p/w500{p_path}",
-                        "rating": rating
-                    }
+        async with httpx.AsyncClient(timeout=7.0) as client:
+            for ep in endpoints:
+                # 1) With release year
+                if year:
+                    res_list = await _search_ep(client, ep, search_q, year, lang_mode)
+                    picked = _pick_best(res_list, ep)
+                    if picked:
+                        return picked
+
+                # 2) Retry WITHOUT release year (fixes dec-release / missing year mismatch!)
+                res_list = await _search_ep(client, ep, search_q, "", lang_mode)
+                picked = _pick_best(res_list, ep)
+                if picked:
+                    return picked
+
+                # 3) If Bangla script failed, try without language filter
+                if has_bangla:
+                    res_list = await _search_ep(client, ep, search_q, "", "")
+                    picked = _pick_best(res_list, ep)
+                    if picked:
+                        return picked
     except Exception:
         pass
     return {}
@@ -1049,8 +1136,8 @@ def setup(ctx):
         s_mode = "season_complete" if all_complete else "auto"
         return parts, added_lbls, s_mode
 
-    async def _find_matching_live_video(title_query: str, year_hint: str = "", only_published: bool = False):
-        q_norm, q_yr, q_tokens, _ = _analyze_title_tokens(title_query, year_hint)
+    async def _find_matching_live_video(title_query: str, year_hint: str = "", only_published: bool = False, strip_noise: bool = True):
+        q_norm, q_yr, q_tokens, _ = _analyze_title_tokens(title_query, year_hint, strip_noise=strip_noise)
         q_sig = [w for w in q_tokens if w not in TITLE_CONNECTOR_WORDS] or list(q_tokens)
         if not q_sig:
             return None
@@ -1067,7 +1154,7 @@ def setup(ctx):
 
         best_doc, best_score = None, 0.0
         for v in candidates:
-            sc = _score_title_match(q_norm, q_yr, v.get("title", ""), "")
+            sc = _score_title_match(q_norm, q_yr, v.get("title", ""), "", strip_noise=strip_noise)
             if sc >= LIVE_MATCH_SCORE and sc > best_score:
                 best_score = sc
                 best_doc = v
@@ -1168,13 +1255,54 @@ def setup(ctx):
         all_docs.sort(key=_ep_sort_key)
         return all_docs[:80]
 
-    async def _fetch_year_docs(year_str: str, db_chs: list) -> list:
-        base_f = {"channel_id": {"$in": db_chs}} if db_chs else {}
+    async def _fetch_year_docs(year_str: str, db_chs: list, flt: str = "all") -> list:
+        and_conds = []
+        if db_chs:
+            and_conds.append({"channel_id": {"$in": db_chs}})
+
         y_int = int(year_str)
-        try:
-            return await index_col.find({**base_f, "$or": [{"year": y_int}, {"$text": {"$search": year_str}}]}).sort("message_id", -1).limit(1500).to_list(1500)
-        except Exception:
-            return await index_col.find({**base_f, "search_text": {"$regex": rf"\b{re.escape(year_str)}\b"}}).sort("message_id", -1).limit(1000).to_list(1000)
+        and_conds.append({
+            "$or": [
+                {"year": y_int},
+                {"search_text": {"$regex": rf"\b{re.escape(year_str)}\b"}},
+                {"caption": {"$regex": re.escape(year_str)}}
+            ]
+        })
+
+        # Direct language pre-filter in MongoDB so Bangla/Hindi/etc. are NEVER pushed out by 1500 other-language posts!
+        if flt == "bangla":
+            and_conds.append({
+                "$or": [
+                    {"lang_tag": {"$regex": "bangla", "$options": "i"}},
+                    {"search_text": {"$regex": r"(?:bangla|bengali|\bbeng\b|\bban\b|\bben\b|kolkata|tollywood|hoichoi|chorki|bongo|svf|addatimes|natok|বাংলা|কলকাতা)", "$options": "i"}}
+                ]
+            })
+        elif flt == "hindi":
+            and_conds.append({
+                "$or": [
+                    {"lang_tag": {"$regex": "hindi", "$options": "i"}},
+                    {"search_text": {"$regex": r"(?:hindi|\bhin\b|হিন্দি)", "$options": "i"}}
+                ]
+            })
+        elif flt == "english":
+            and_conds.append({
+                "$or": [
+                    {"lang_tag": {"$regex": "english", "$options": "i"}},
+                    {"search_text": {"$regex": r"(?:english|\beng\b|hollywood)", "$options": "i"}}
+                ]
+            })
+        elif flt == "dual":
+            and_conds.append({
+                "$or": [
+                    {"lang_tag": {"$regex": "dual", "$options": "i"}},
+                    {"search_text": {"$regex": r"(?:dual|multi\s*audio)", "$options": "i"}}
+                ]
+            })
+        elif flt == "series":
+            and_conds.append({"search_text": {"$regex": r"(?:s\d{1,2}e\d{1,3}|season|episode|web\s*series)", "$options": "i"}})
+
+        query = {"$and": and_conds} if len(and_conds) > 1 else (and_conds[0] if and_conds else {})
+        return await index_col.find(query).sort("message_id", -1).limit(3000).to_list(3000)
 
     # ---------------- 1) DIRECT NAMED SEARCH FOR /missing <Movie Name> & /upgrade <Movie Name> ----------------
     async def _start_named_missing_search(admin_uid: int, movie_name: str, raw_no_yr: str, yr: str, flt: str, reply_target=None, upgrade_only: bool = False):
@@ -1223,7 +1351,7 @@ def setup(ctx):
         files_data = _serialize_matched_files(filtered_docs, max_items=80)
         is_series = any(f.get("is_series") for f in files_data)
 
-        existing_vid = await _find_matching_live_video(eff_title, yr, only_published=False)
+        existing_vid = await _find_matching_live_video(eff_title, yr, only_published=False, strip_noise=True)
 
         if upgrade_only and not existing_vid:
             await ctx.bot.send_message(
@@ -1234,7 +1362,7 @@ def setup(ctx):
             return
 
         tmdb_key = await _get_tmdb_key()
-        tmdb_info = await _lookup_tmdb_poster(eff_title, yr, tmdb_key)
+        tmdb_info = await _lookup_tmdb_poster(eff_title, yr, tmdb_key, is_series=is_series)
         display_title = tmdb_info.get("title") or (f"{eff_title} ({yr})" if yr else eff_title)
         poster_url = tmdb_info.get("poster_url") or (existing_vid.get("thumbnail", "") if existing_vid else "")
         rating = tmdb_info.get("rating") or 0
@@ -1307,17 +1435,22 @@ def setup(ctx):
     async def _build_missing_queue_for_year(admin_uid: int, year_str: str, flt: str = "all") -> list:
         _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
         db_chs = _get_configured_channel_ids(p_cfg)
-        docs = await _fetch_year_docs(year_str, db_chs)
+        docs = await _fetch_year_docs(year_str, db_chs, flt=flt)
         if not docs:
             return []
 
-        live_docs = await ctx.videos_col.find({}, {"title": 1}).to_list(4000)
+        live_docs = await ctx.videos_col.find({}, {"title": 1, "parts.file_id": 1}).to_list(5000)
         live_entries = []
+        live_fids = set()
         for d in live_docs:
+            for p in (d.get("parts") or []):
+                fid = str(p.get("file_id") or "").strip()
+                if fid:
+                    live_fids.add(fid)
             t = d.get("title", "")
             if t:
-                _, _, toks, _ = _analyze_title_tokens(t)
-                live_entries.append((t, set(toks)))
+                _, _, core_toks, _ = _analyze_title_tokens(t, strip_noise=True)
+                live_entries.append((t, set(core_toks)))
 
         skipped_keys = set(await ctx.get_data("smart_db_matcher", "missing_skipped", []) or [])
 
@@ -1335,14 +1468,20 @@ def setup(ctx):
 
         queue = []
         for g_key, g in groups.items():
-            _, _, q_toks, _ = _analyze_title_tokens(g["clean_title"], year_str)
+            # 1) Direct file_id check against already uploaded parts in app
+            if any(str(f.get("file_id") or "").strip() in live_fids for f in g["files"]):
+                continue
+
+            # 2) Noise-stripped Core Title check against all live app titles
+            _, _, q_toks, _ = _analyze_title_tokens(g["clean_title"], year_str, strip_noise=True)
             q_sig = {w for w in q_toks if w not in TITLE_CONNECTOR_WORDS} or set(q_toks)
             if not q_sig:
                 continue
 
             already_in_app = False
             for lv_title, lv_tok_set in live_entries:
-                if q_sig.issubset(lv_tok_set) and _score_title_match(g["clean_title"], year_str, lv_title) >= LIVE_MATCH_SCORE:
+                if (q_sig.issubset(lv_tok_set) or lv_tok_set.issubset(q_sig)) and \
+                   _score_title_match(g["clean_title"], year_str, lv_title, strip_noise=True) >= MIN_MATCH_SCORE:
                     already_in_app = True
                     break
             if already_in_app:
@@ -1358,65 +1497,76 @@ def setup(ctx):
         return queue
 
     async def _show_next_missing_movie(admin_uid: int):
-        queue = await ctx.get_data("smart_db_matcher", f"missing_q_{admin_uid}", []) or []
-        if not queue:
-            await ctx.bot.send_message(admin_uid, "🎉 <b>অভিনন্দন! এই ফিল্টারের আর কোনো মিসিং মুভি/সিরিজ বাকি নেই!</b>", parse_mode="HTML")
-            return
-
-        item = queue[0]
-        total_left = len(queue)
-        year_str = item["year"]
-        clean_t = item["clean_title"]
-        flt = item.get("flt", "all")
-
+        queue = list(await ctx.get_data("smart_db_matcher", f"missing_q_{admin_uid}", []) or [])
         _, p_cfg = await ctx.get_plugin_config("smart_db_matcher")
         db_chs = _get_configured_channel_ids(p_cfg)
-        full_docs = await _pull_all_series_episodes(clean_t, item["files"], db_chs, year_hint=year_str)
-        files_data = _serialize_matched_files(full_docs, max_items=80)
-        is_series = any(f.get("is_series") for f in files_data)
-
         tmdb_key = await _get_tmdb_key()
-        tmdb_info = await _lookup_tmdb_poster(clean_t, year_str, tmdb_key)
-        display_title = tmdb_info.get("title") or f"{clean_t} ({year_str})"
-        poster_url = tmdb_info.get("poster_url") or ""
-        rating = tmdb_info.get("rating") or 0
 
-        fake_req_id = str(ObjectId())
-        match_doc = {
-            "req_id": fake_req_id, "req_user_id": 0,
-            "req_user_name": f"Missing {year_str}" + (f" [{flt}]" if flt != "all" else ""),
-            "req_title": display_title,
-            "req_lang": flt.title() if flt in ("hindi", "bangla", "english", "dual") else "",
-            "from_missing": True, "missing_g_key": item["g_key"], "missing_admin_uid": admin_uid,
-            "missing_poster_url": poster_url, "files": files_data,
-            "selected": list(range(len(files_data))), "vpage": 0, "status": "pending"
-        }
-        await ctx.set_data("smart_db_matcher", f"match_{fake_req_id}", match_doc)
+        while queue:
+            item = queue[0]
+            year_str = item["year"]
+            clean_t = item["clean_title"]
+            flt = item.get("flt", "all")
 
-        langs = ", ".join(dict.fromkeys(f["lang_badge"] for f in files_data if f.get("lang_badge")))
-        quals = " • ".join(dict.fromkeys(f["quality"] for f in files_data if f.get("quality"))) or "HD"
-        rate_str = f" • ⭐ {rating}" if rating else ""
-        type_lbl = "📺 ওয়েব সিরিজ (সব এপিসোড)" if is_series else "🎬 মুভি"
-        flt_badge = f" [{flt.upper()}]" if flt != "all" else ""
+            full_docs = await _pull_all_series_episodes(clean_t, item["files"], db_chs, year_hint=year_str)
+            files_data = _serialize_matched_files(full_docs, max_items=80)
+            is_series = any(f.get("is_series") for f in files_data)
 
-        cap = (
-            f"📋 <b>{year_str}{flt_badge} মিসিং {type_lbl} (বাকি: {total_left} টি)</b>\n\n"
-            f"🎬 <b>{html.escape(display_title)}</b>{rate_str}\n"
-            f"📦 ডাটাবেসে পাওয়া গেছে: <b>{len(files_data)}টি ইউনিক Video ফাইল</b>\n"
-            f"🗣️ ভাষা: <b>{html.escape(langs or '❓ অজানা')}</b>\n"
-            f"🎞️ কোয়ালিটি: <code>{html.escape(quals)}</code>\n\n"
-            f"নিচ থেকে ১ ক্লিকে যাচাই ও আপলোড করুন 👇"
-        )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"🔍 যাচাই ও আপলোড ({len(files_data)} টি)", callback_data=f"dbm_open:{fake_req_id}")],
-            [InlineKeyboardButton(text="⏭️ স্কিপ / লিস্ট থেকে সরান", callback_data=f"dbm_ms_skip:{fake_req_id}"), InlineKeyboardButton(text="🛑 কিউ বন্ধ করুন", callback_data="dbm_ms_stop")]
-        ])
+            tmdb_info = await _lookup_tmdb_poster(clean_t, year_str, tmdb_key, is_series=is_series)
+            tmdb_base = tmdb_info.get("base_title") or ""
 
-        try:
-            if poster_url: await ctx.bot.send_photo(admin_uid, photo=poster_url, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
-            else: await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
-        except Exception:
-            await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
+            # Extra safety: if TMDB resolved clean English name already exists in app, skip automatically!
+            if tmdb_base:
+                live_hit = await _find_matching_live_video(tmdb_base, year_str, only_published=False, strip_noise=True)
+                if live_hit:
+                    queue.pop(0)
+                    await ctx.set_data("smart_db_matcher", f"missing_q_{admin_uid}", queue)
+                    continue
+
+            total_left = len(queue)
+            display_title = tmdb_info.get("title") or f"{clean_t} ({year_str})"
+            poster_url = tmdb_info.get("poster_url") or ""
+            rating = tmdb_info.get("rating") or 0
+
+            fake_req_id = str(ObjectId())
+            match_doc = {
+                "req_id": fake_req_id, "req_user_id": 0,
+                "req_user_name": f"Missing {year_str}" + (f" [{flt}]" if flt != "all" else ""),
+                "req_title": display_title,
+                "req_lang": flt.title() if flt in ("hindi", "bangla", "english", "dual") else "",
+                "from_missing": True, "missing_g_key": item["g_key"], "missing_admin_uid": admin_uid,
+                "missing_poster_url": poster_url, "files": files_data,
+                "selected": list(range(len(files_data))), "vpage": 0, "status": "pending"
+            }
+            await ctx.set_data("smart_db_matcher", f"match_{fake_req_id}", match_doc)
+
+            langs = ", ".join(dict.fromkeys(f["lang_badge"] for f in files_data if f.get("lang_badge")))
+            quals = " • ".join(dict.fromkeys(f["quality"] for f in files_data if f.get("quality"))) or "HD"
+            rate_str = f" • ⭐ {rating}" if rating else ""
+            type_lbl = "📺 ওয়েব সিরিজ (সব এপিসোড)" if is_series else "🎬 মুভি"
+            flt_badge = f" [{flt.upper()}]" if flt != "all" else ""
+
+            cap = (
+                f"📋 <b>{year_str}{flt_badge} মিসিং {type_lbl} (বাকি: {total_left} টি)</b>\n\n"
+                f"🎬 <b>{html.escape(display_title)}</b>{rate_str}\n"
+                f"📦 ডাটাবেসে পাওয়া গেছে: <b>{len(files_data)}টি ইউনিক Video ফাইল</b>\n"
+                f"🗣️ ভাষা: <b>{html.escape(langs or '❓ অজানা')}</b>\n"
+                f"🎞️ কোয়ালিটি: <code>{html.escape(quals)}</code>\n\n"
+                f"নিচ থেকে ১ ক্লিকে যাচাই ও আপলোড করুন 👇"
+            )
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"🔍 যাচাই ও আপলোড ({len(files_data)} টি)", callback_data=f"dbm_open:{fake_req_id}")],
+                [InlineKeyboardButton(text="⏭️ স্কিপ / লিস্ট থেকে সরান", callback_data=f"dbm_ms_skip:{fake_req_id}"), InlineKeyboardButton(text="🛑 কিউ বন্ধ করুন", callback_data="dbm_ms_stop")]
+            ])
+
+            try:
+                if poster_url: await ctx.bot.send_photo(admin_uid, photo=poster_url, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
+                else: await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
+            except Exception:
+                await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
+            return
+
+        await ctx.bot.send_message(admin_uid, "🎉 <b>অভিনন্দন! এই ফিল্টারের আর কোনো মিসিং মুভি/সিরিজ বাকি নেই!</b>", parse_mode="HTML")
 
     async def _start_missing_year_flow(admin_uid: int, year_str: str, flt: str = "all", reply_target=None):
         flt_txt = f" ({flt.upper()})" if flt != "all" else ""
@@ -1501,13 +1651,13 @@ def setup(ctx):
         docs = await _fetch_year_docs(year_str, db_chs)
         if not docs: return []
 
-        live_docs = await ctx.videos_col.find({}, {"serial_num": 1, "title": 1, "parts": 1, "thumbnail": 1, "content_type": 1}).to_list(4000)
+        live_docs = await ctx.videos_col.find({}, {"serial_num": 1, "title": 1, "parts": 1, "thumbnail": 1, "content_type": 1}).to_list(5000)
         live_entries = []
         for d in live_docs:
             t = d.get("title", "")
             if t:
-                _, _, toks, _ = _analyze_title_tokens(t)
-                live_entries.append((d, t, set(toks)))
+                _, _, core_toks, _ = _analyze_title_tokens(t, strip_noise=True)
+                live_entries.append((d, t, set(core_toks)))
 
         skipped_up = set(await ctx.get_data("smart_db_matcher", "upgrade_skipped", []) or [])
 
@@ -1520,14 +1670,14 @@ def setup(ctx):
 
         queue = []
         for g_key, g in groups.items():
-            _, _, q_toks, _ = _analyze_title_tokens(g["clean_title"], year_str)
+            _, _, q_toks, _ = _analyze_title_tokens(g["clean_title"], year_str, strip_noise=True)
             q_sig = {w for w in q_toks if w not in TITLE_CONNECTOR_WORDS} or set(q_toks)
             if not q_sig: continue
 
             matched_live, best_sc = None, 0.0
             for lv_doc, lv_title, lv_tok_set in live_entries:
                 if q_sig.issubset(lv_tok_set):
-                    sc = _score_title_match(g["clean_title"], year_str, lv_title)
+                    sc = _score_title_match(g["clean_title"], year_str, lv_title, strip_noise=True)
                     if sc >= 78.0 and sc > best_sc:
                         best_sc = sc
                         matched_live = lv_doc
@@ -2296,7 +2446,7 @@ def setup(ctx):
                         await ctx.set_data("smart_db_matcher", f"reqmeta_{req_id}", {"user_id": r_uid, "name": r_name, "title": r_title})
 
                         _, parsed_yr, clean_name, raw_no_yr = _parse_missing_filter(r_title)
-                        already_live = await _find_matching_live_video(clean_name or raw_no_yr or r_title, parsed_yr, only_published=True)
+                        already_live = await _find_matching_live_video(clean_name or raw_no_yr or r_title, parsed_yr, only_published=True, strip_noise=True)
                         if already_live:
                             if p_cfg.get("notify_requester", True) and r_uid and ctx.mini_app_url:
                                 try:
