@@ -313,6 +313,7 @@
 
     <div id="detailAdWrap" class="hidden space-y-2"></div>
     <div id="seasonTabs" class="hidden flex gap-2 overflow-x-auto no-scrollbar pt-1"></div>
+    <div id="qualityTabs" class="hidden flex flex-wrap gap-1.5 pt-0.5"></div>
     <div id="partTabs" class="flex gap-2 overflow-x-auto no-scrollbar pt-1"></div>
     <div id="partsList" class="space-y-2.5"></div>
     <div id="plugin-slot-detail_below" class="hidden space-y-3 pt-2"></div>
@@ -492,7 +493,7 @@
 const tg = window.Telegram.WebApp;
 tg.expand();
 const initData = tg.initData;
-let USER = {}, CONFIG = {}, CUR_VID = null, CUR_PART = null, CUR_SEASON = 0, CUR_FILTERED_PARTS = [], page = 1, hasMore = true, isLoadingFeed = false, renderedFeedCount = 0, searchTimer = null, suggestTimer = null;
+let USER = {}, CONFIG = {}, CUR_VID = null, CUR_PART = null, CUR_SEASON = 0, CUR_SERIES_FILTER = "all", CUR_FILTERED_PARTS = [], page = 1, hasMore = true, isLoadingFeed = false, renderedFeedCount = 0, searchTimer = null, suggestTimer = null;
 let ALL_TRENDING = [], ALL_VIDEOS_MAP = {}, AD_UNLOCK_MODE = "single";
 let adStartTime = 0, adRequiredSec = 15, adActive = false, shareActive = false, adTimerInterval = null, trendScrollInt = null, heroScrollInt = null;
 let lastTab = "home", supPhotoBase64 = "", chatPollInt = null, toastTimer = null, freeHourInt = null, liveActItems = [], liveActIdx = 0;
@@ -1661,6 +1662,7 @@ async function openVideo(id) {
   tg.HapticFeedback.impactOccurred("light");
   hideSearchSuggest();
   CUR_SEASON = 0;
+  CUR_SERIES_FILTER = "all";
   try {
     const vid = await api(`/api/video/${id}`);
     CUR_VID = vid;
@@ -1683,9 +1685,51 @@ async function openVideo(id) {
   } catch (e) { showToast(e.message, "error"); }
 }
 
+function isSeriesPackPart(p) {
+  if (!p) return false;
+  if (p.is_season_complete) return true;
+  const t = String(p.title || "");
+  return /Ep\s*\d+\s*[-–—]\s*\d+/i.test(t) || /Complete/i.test(t) || /📦/.test(t);
+}
+
+function getPartQuality(p) {
+  if (!p) return "";
+  const q = String(p.quality || "").trim();
+  if (q) return q;
+  const m = String(p.title || "").match(/\b(4K|2160p|1440p|1080p|720p|480p|360p|FHD|HD)\b/i);
+  return m ? m[1] : "";
+}
+
+function getQualityRank(q) {
+  const s = String(q || "").toLowerCase();
+  if (s.includes("360")) return 1;
+  if (s.includes("480")) return 2;
+  if (s.includes("720") || s === "hd") return 3;
+  if (s.includes("1080") || s === "fhd") return 4;
+  if (s.includes("1440") || s.includes("2k")) return 5;
+  if (s.includes("2160") || s.includes("4k")) return 6;
+  return 99;
+}
+
+function getQualityBadgeClass(q) {
+  const s = String(q || "").toLowerCase();
+  if (s.includes("2160") || s.includes("4k")) return "bg-amber-500/20 text-amber-300 border-amber-400/40";
+  if (s.includes("1080") || s === "fhd") return "bg-fuchsia-500/20 text-pink-200 border-pink-400/40";
+  if (s.includes("720") || s === "hd") return "bg-cyan-500/20 text-cyan-200 border-cyan-400/40";
+  if (s.includes("480") || s.includes("360")) return "bg-emerald-500/20 text-emerald-200 border-emerald-400/40";
+  return "bg-white/10 text-gray-200 border-white/15";
+}
+
 function selectSeriesSeason(sNum) {
   tg.HapticFeedback.selectionChanged();
   CUR_SEASON = sNum;
+  CUR_SERIES_FILTER = "all";
+  _renderSeasonAndPartsUI();
+}
+
+function selectSeriesQualityFilter(flt) {
+  tg.HapticFeedback.selectionChanged();
+  CUR_SERIES_FILTER = flt;
   _renderSeasonAndPartsUI();
 }
 
@@ -1695,7 +1739,9 @@ function _renderSeasonAndPartsUI() {
   const seasons = [...new Set(allParts.map(p => Number(p.season || 0)).filter(s => s > 0))].sort((a, b) => a - b);
   const allSeasonComplete = allParts.length > 0 && allParts.every(p => p.is_season_complete);
   const sTabsEl = document.getElementById("seasonTabs");
+  const qTabsEl = document.getElementById("qualityTabs");
 
+  let seasonParts = allParts;
   if (ctype === "series" && seasons.length > 0 && !allSeasonComplete) {
     if (!seasons.includes(CUR_SEASON)) CUR_SEASON = seasons[0];
     sTabsEl.classList.remove("hidden");
@@ -1705,12 +1751,65 @@ function _renderSeasonAndPartsUI() {
         ? 'bg-gradient-to-r from-cyan-400 to-blue-500 text-black shadow'
         : 'bg-white/10 text-gray-200 border border-white/10'}">Season ${String(s).padStart(2, "0")}</button>`;
     }).join("");
-    CUR_FILTERED_PARTS = allParts.filter(p => Number(p.season || 0) === CUR_SEASON);
+    seasonParts = allParts.filter(p => Number(p.season || 0) === CUR_SEASON);
   } else {
     CUR_SEASON = 0;
     sTabsEl.innerHTML = "";
     sTabsEl.classList.add("hidden");
-    CUR_FILTERED_PARTS = allParts;
+  }
+
+  // Quality & Pack Filter Chips for Series
+  if (ctype === "series" && seasonParts.length > 1) {
+    const qualList = [...new Set(seasonParts.map(p => getPartQuality(p)).filter(Boolean))]
+      .sort((a, b) => getQualityRank(a) - getQualityRank(b));
+    const hasPacks = seasonParts.some(p => isSeriesPackPart(p));
+    const hasSingles = seasonParts.some(p => !isSeriesPackPart(p));
+    const showFilterBar = qualList.length > 1 || (hasPacks && hasSingles);
+
+    if (showFilterBar) {
+      const validSet = new Set(["all", ...(hasPacks ? ["pack"] : []), ...qualList.map(q => q.toLowerCase())]);
+      if (!validSet.has(String(CUR_SERIES_FILTER).toLowerCase())) {
+        CUR_SERIES_FILTER = "all";
+      }
+
+      let qHtml = `<button onclick="selectSeriesQualityFilter('all')" class="px-3 py-1 rounded-full text-[11px] font-bold transition active:scale-95 ${CUR_SERIES_FILTER === 'all'
+        ? 'bg-gradient-to-r from-cyan-400 to-blue-500 text-black shadow'
+        : 'bg-white/10 text-gray-200 border border-white/10'}">✨ All (${seasonParts.length})</button>`;
+
+      for (const q of qualList) {
+        const active = CUR_SERIES_FILTER.toLowerCase() === q.toLowerCase();
+        qHtml += `<button onclick="selectSeriesQualityFilter('${esc(q)}')" class="px-3 py-1 rounded-full text-[11px] font-bold transition active:scale-95 ${active
+          ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow'
+          : 'bg-white/10 text-gray-200 border border-white/10'}">🎬 ${esc(q)}</button>`;
+      }
+
+      if (hasPacks) {
+        const activePack = CUR_SERIES_FILTER === "pack";
+        qHtml += `<button onclick="selectSeriesQualityFilter('pack')" class="px-3 py-1 rounded-full text-[11px] font-bold transition active:scale-95 ${activePack
+          ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-black shadow'
+          : 'bg-amber-500/15 text-amber-200 border border-amber-400/35'}">📦 Complete / Pack</button>`;
+      }
+
+      qTabsEl.innerHTML = qHtml;
+      qTabsEl.classList.remove("hidden");
+    } else {
+      CUR_SERIES_FILTER = "all";
+      qTabsEl.innerHTML = "";
+      qTabsEl.classList.add("hidden");
+    }
+  } else {
+    CUR_SERIES_FILTER = "all";
+    qTabsEl.innerHTML = "";
+    qTabsEl.classList.add("hidden");
+  }
+
+  // Apply Quality / Pack filter
+  if (ctype === "series" && CUR_SERIES_FILTER === "pack") {
+    CUR_FILTERED_PARTS = seasonParts.filter(p => isSeriesPackPart(p));
+  } else if (ctype === "series" && CUR_SERIES_FILTER !== "all") {
+    CUR_FILTERED_PARTS = seasonParts.filter(p => getPartQuality(p).toLowerCase() === CUR_SERIES_FILTER.toLowerCase());
+  } else {
+    CUR_FILTERED_PARTS = seasonParts;
   }
 
   const tabs = document.getElementById("partTabs");
@@ -1722,10 +1821,10 @@ function _renderSeasonAndPartsUI() {
       const end = Math.min(i + chunkSize, CUR_FILTERED_PARTS.length);
       const startNum = allSeasonComplete
         ? (CUR_FILTERED_PARTS[i]?.season || (i + 1))
-        : (CUR_FILTERED_PARTS[i]?.ep_num ?? CUR_FILTERED_PARTS[i]?.part_num ?? (i + 1));
+        : (CUR_FILTERED_PARTS[i]?.ep_num || (i + 1));
       const endNum = allSeasonComplete
         ? (CUR_FILTERED_PARTS[end - 1]?.season || end)
-        : (CUR_FILTERED_PARTS[end - 1]?.ep_num ?? CUR_FILTERED_PARTS[end - 1]?.part_num ?? end);
+        : (CUR_FILTERED_PARTS[end - 1]?.ep_num || end);
       const rangeTxt = startNum === endNum ? `${startNum}` : `${startNum}-${endNum}`;
       tabs.innerHTML += `<button onclick="renderParts(${i}, ${end})" class="px-3.5 py-1.5 rounded-xl bg-white/10 text-xs font-bold whitespace-nowrap">${tabPrefix} ${rangeTxt}</button>`;
     }
@@ -1780,8 +1879,8 @@ function _renderDetailUI() {
     countLabel = `${allParts.length} Qualities`;
   } else if (CUR_VID.content_type === "series") {
     if (allSeasonComplete) countLabel = `${allParts.length} Seasons`;
-    else if (seasons.length > 1) countLabel = `${seasons.length} Seasons • ${allParts.length} Episodes`;
-    else countLabel = `${allParts.length} Episodes`;
+    else if (seasons.length > 1) countLabel = `${seasons.length} Seasons • ${allParts.length} Files`;
+    else countLabel = `${allParts.length} Files`;
   } else {
     countLabel = `${allParts.length} Parts`;
   }
@@ -1839,33 +1938,53 @@ function renderParts(start, end) {
   }
 
   if (!slice.length) {
-    document.getElementById("partsList").innerHTML = `<p class="text-xs text-gray-400 text-center py-6">এই মুহূর্তে কোনো ফাইল যুক্ত নেই।</p>`;
+    document.getElementById("partsList").innerHTML = `<p class="text-xs text-gray-400 text-center py-6">এই ফিল্টারে কোনো ফাইল পাওয়া যায়নি।</p>`;
     return;
   }
 
   document.getElementById("partsList").innerHTML = slice.map(p => {
     const unlocked = (p.unlocked || USER.is_vip || isFreeNow);
+    const qVal = getPartQuality(p);
+    const isPack = (ctype === "series") && isSeriesPackPart(p);
+    const isRange = (ctype === "series") && !p.is_season_complete && isPack;
+
     let btnHTML = "";
     if (ctype === "movie") {
       btnHTML = unlocked
-        ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-extrabold shadow active:scale-95 transition">📥 ${esc(p.title)}</button>`
-        : `<button onclick="clickUnlock(${p.part_num})" class="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white text-xs font-extrabold shadow active:scale-95 transition">🔒 ${esc(p.title)}</button>`;
+        ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="shrink-0 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-extrabold shadow active:scale-95 transition">📥 ${esc(p.title)}</button>`
+        : `<button onclick="clickUnlock(${p.part_num})" class="shrink-0 px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white text-xs font-extrabold shadow active:scale-95 transition">🔒 ${esc(p.title)}</button>`;
     } else if (ctype === "series") {
-      const getLbl = p.is_season_complete ? "📥 Get Season" : "📥 Get Episode";
+      const getLbl = p.is_season_complete ? "📥 Get Season" : (isRange ? "📥 Get Pack" : "📥 Get Episode");
       btnHTML = unlocked
-        ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-bold shadow active:scale-95 transition">${getLbl}</button>`
-        : `<button onclick="clickUnlock(${p.part_num})" class="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white text-xs font-bold shadow active:scale-95 transition">🔒 Unlock</button>`;
+        ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="shrink-0 px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-bold shadow active:scale-95 transition">${getLbl}</button>`
+        : `<button onclick="clickUnlock(${p.part_num})" class="shrink-0 px-3.5 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white text-xs font-bold shadow active:scale-95 transition">🔒 Unlock</button>`;
     } else {
       btnHTML = unlocked
-        ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-bold shadow active:scale-95 transition">📥 Get Video</button>`
-        : `<button onclick="clickUnlock(${p.part_num})" class="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white text-xs font-bold shadow active:scale-95 transition">🔒 Unlock</button>`;
+        ? `<button onclick="deliverVideo(${p.part_num}, 'vip')" class="shrink-0 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-green-500 text-black text-xs font-bold shadow active:scale-95 transition">📥 Get Video</button>`
+        : `<button onclick="clickUnlock(${p.part_num})" class="shrink-0 px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white text-xs font-bold shadow active:scale-95 transition">🔒 Unlock</button>`;
     }
 
+    const qBadgeHTML = (ctype === "series" && qVal)
+      ? `<span class="px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${getQualityBadgeClass(qVal)}">🎬 ${esc(qVal)}</span>`
+      : "";
+    const packPillHTML = (ctype === "series" && p.is_season_complete)
+      ? `<span class="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[10px] font-extrabold">COMPLETE</span>`
+      : (isRange
+        ? `<span class="px-2 py-0.5 rounded-md bg-purple-500/20 border border-purple-400/40 text-purple-200 text-[10px] font-extrabold">PACK</span>`
+        : "");
+    const cardExtraCls = isPack
+      ? "border border-amber-400/30 bg-gradient-to-r from-amber-500/[0.06] to-purple-500/[0.06]"
+      : "";
+
     return `
-      <div class="glass rounded-2xl p-3.5 flex items-center justify-between gap-2">
-        <div>
-          <div class="text-sm font-bold">${esc(p.title)}</div>
-          <div class="text-[11px] text-gray-400">${p.size} MB</div>
+      <div class="glass rounded-2xl p-3.5 flex items-center justify-between gap-2.5 ${cardExtraCls}">
+        <div class="min-w-0">
+          <div class="text-sm font-bold text-white leading-snug">${esc(p.title)}</div>
+          <div class="flex flex-wrap items-center gap-1.5 mt-1">
+            <span class="text-[11px] text-gray-400 font-medium">${p.size} MB</span>
+            ${qBadgeHTML}
+            ${packPillHTML}
+          </div>
         </div>
         ${btnHTML}
       </div>`;
@@ -1931,7 +2050,9 @@ function clickUnlock(partNum) {
   CUR_PART = partNum;
   const p = CUR_VID.parts.find(x => x.part_num === partNum);
   history.pushState({ view: "modal" }, "");
-  const pLabel = p ? ((p.season > 0 && !p.is_season_complete) ? `Season ${String(p.season).padStart(2, "0")} • ${p.title}` : p.title) : "";
+  const qStr = p ? getPartQuality(p) : "";
+  const qSuffix = qStr ? ` (${qStr})` : "";
+  const pLabel = p ? ((p.season > 0 && !p.is_season_complete) ? `Season ${String(p.season).padStart(2, "0")} • ${p.title}${qSuffix}` : `${p.title}${qSuffix}`) : "";
   document.getElementById("unlockPartName").innerText = `${CUR_VID.title} - ${pLabel}`;
   document.getElementById("antiCheatMsg").classList.add("hidden");
   document.getElementById("adOptionsBox").classList.remove("hidden");
