@@ -16,8 +16,8 @@ from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramF
 PLUGIN_META = {
     "id": "smart_db_matcher",
     "name": "🗄️ Smart DB Auto-Matcher",
-    "version": "2.0",
-    "description": "১০০% স্ট্রিক্ট টাইটেল ম্যাচিং সহ /missing, /upgrade, স্মার্ট ওয়েব সিরিজ (সিজন/রেঞ্জ/কমপ্লিট/কোয়ালিটি), TMDB পোস্টার ও কুইক রিপ্লাই।",
+    "version": "2.1",
+    "description": "১০০% স্ট্রিক্ট টাইটেল ম্যাচিং সহ /missing, /upgrade, স্মার্ট ওয়েব সিরিজ (সিজন/রেঞ্জ/কমপ্লিট/কোয়ালিটি), অটো ডুপ্লিকেট ব্লকার ও কুইক রিপ্লাই।",
     "default_enabled": True,
     "ui_slot": "profile_tools",
     "config_schema": [
@@ -560,6 +560,35 @@ def _build_video_doc(channel_id: int, message_id: int, msg: types.Message, detec
         "indexed_at": datetime.now(timezone.utc)
     }
 
+def _dedup_raw_docs(docs: list, detect_se_fn) -> list:
+    out = []
+    seen_fids = set()
+    seen_sigs = set()
+    for m in docs:
+        fid = str(m.get("file_id") or "").strip()
+        if fid and fid in seen_fids:
+            continue
+        fn = m.get("file_name", "")
+        cap = m.get("caption", "")
+        sz = round(float(m.get("file_size") or 0), 2)
+        q_low = str(m.get("quality") or "").strip().lower()
+        lang_low = str(m.get("lang_tag") or "").strip().lower()
+        is_ser = _is_series_file(fn, cap, detect_se_fn)
+        if is_ser:
+            si = _smart_parse_series_info(fn, cap, detect_se_fn)
+            tag_sig = si["short_tag"]
+        else:
+            tag_sig = str(m.get("clean_title") or "").strip().lower()
+        sig = (sz, tag_sig, q_low, lang_low) if sz > 0 else None
+        if sig and sig in seen_sigs:
+            continue
+        if fid:
+            seen_fids.add(fid)
+        if sig:
+            seen_sigs.add(sig)
+        out.append(m)
+    return out
+
 def _format_age_bn(dt: datetime) -> str:
     if not dt:
         return ""
@@ -896,8 +925,9 @@ def setup(ctx):
 
     # ---------------- STRICT LIVE APP & DB INDEX MATCHING HELPERS ----------------
     def _serialize_matched_files(matches: list, max_items: int = 80) -> list:
+        clean_matches = _dedup_raw_docs(matches, detect_se_fn)
         files_data = []
-        for m in matches[:max_items]:
+        for m in clean_matches[:max_items]:
             fn = m.get("file_name", "")
             cap = m.get("caption", "")
             lb, lt = _detect_language(fn, cap)
@@ -930,16 +960,48 @@ def setup(ctx):
     def _build_series_parts_clean(raw_parts: list, existing_parts: list = None) -> tuple:
         clean_part = main_ns["clean_part_for_db"]
         parts = list(existing_parts or [])
+        seen_fids = set()
+        seen_sigs = set()
+
+        for ep in parts:
+            fid = str(ep.get("file_id") or "").strip()
+            if fid:
+                seen_fids.add(fid)
+            sz = round(float(ep.get("file_size") or 0), 2)
+            if sz > 0:
+                seen_sigs.add((
+                    int(ep.get("season") or 1),
+                    int(ep.get("ep_num") or 0),
+                    bool(ep.get("is_season_complete")),
+                    str(ep.get("title") or "").strip(),
+                    str(ep.get("quality") or "").strip().lower(),
+                    sz
+                ))
+
         nxt_num = max((int(p.get("part_num", 0)) for p in parts), default=0) + 1
         added_lbls = []
 
         for raw_p in raw_parts:
+            fid = str(raw_p.get("file_id") or "").strip()
+            if fid and fid in seen_fids:
+                continue
             fn = raw_p.get("file_name", "")
             cap = raw_p.get("caption", "")
             s_info = _smart_parse_series_info(fn, cap, detect_se_fn)
             q_val = str(raw_p.get("quality") or "").strip()
             q_rank = int(raw_p.get("quality_rank") or 0)
             title = s_info["title"]
+            ep_num_val = 0 if s_info["is_complete"] else s_info["ep_start"]
+            sz = round(float(raw_p.get("file_size") or 0), 2)
+
+            sig = (s_info["season"], ep_num_val, bool(s_info["is_complete"]), title, q_val.lower(), sz) if sz > 0 else None
+            if sig and sig in seen_sigs:
+                continue
+
+            if fid:
+                seen_fids.add(fid)
+            if sig:
+                seen_sigs.add(sig)
 
             item = clean_part({
                 "file_id": raw_p["file_id"],
@@ -951,14 +1013,13 @@ def setup(ctx):
                 "part_num": nxt_num,
                 "title": title,
                 "season": s_info["season"],
-                "ep_num": 0 if s_info["is_complete"] else s_info["ep_start"],
+                "ep_num": ep_num_val,
                 "is_season_complete": bool(s_info["is_complete"]),
             })
-            # Preserve exact parsed metadata even if clean_part_for_db alters defaults
             item["part_num"] = nxt_num
             item["title"] = title
             item["season"] = s_info["season"]
-            item["ep_num"] = 0 if s_info["is_complete"] else s_info["ep_start"]
+            item["ep_num"] = ep_num_val
             item["is_season_complete"] = bool(s_info["is_complete"])
             item["quality"] = q_val
             item["quality_rank"] = q_rank
@@ -1038,7 +1099,8 @@ def setup(ctx):
             return (-round(sc / 5.0), lang_prio, m.get("quality_rank") or 9999, -(m.get("message_id", 0)))
 
         scored.sort(key=_sort_key)
-        return [m for _, m in scored[:30]]
+        deduped = _dedup_raw_docs([m for _, m in scored], detect_se_fn)
+        return deduped[:30]
 
     async def _search_index_for_title(title: str, p_cfg: dict, cfg: dict, year_hint: str = "") -> tuple:
         db_chs = _get_configured_channel_ids(p_cfg)
@@ -1075,23 +1137,23 @@ def setup(ctx):
     async def _pull_all_series_episodes(clean_title: str, base_files: list, db_chs: list, year_hint: str = "") -> list:
         has_ep = any(_is_series_file(f.get("file_name", ""), f.get("caption", ""), detect_se_fn) for f in base_files)
         if not has_ep:
-            return base_files
+            return _dedup_raw_docs(base_files, detect_se_fn)
         q_norm, q_yr, q_tokens, _ = _analyze_title_tokens(clean_title, year_hint)
         q_sig = [w for w in q_tokens if w not in TITLE_CONNECTOR_WORDS] or list(q_tokens)
         if not q_sig:
-            return base_files
+            return _dedup_raw_docs(base_files, detect_se_fn)
         base_f = {"channel_id": {"$in": db_chs}} if db_chs else {}
         and_c = [{"search_text": {"$regex": _whole_word_regex(w), "$options": "i"}} for w in q_sig[:5]]
         try:
             more_docs = await index_col.find({**base_f, "$and": and_c}).limit(250).to_list(250)
         except Exception:
-            return base_files
+            return _dedup_raw_docs(base_files, detect_se_fn)
         merged = {(f["channel_id"], f["message_id"]): f for f in base_files}
         for m in more_docs:
             k = (m["channel_id"], m["message_id"])
             if k not in merged and _score_doc_match(q_norm, q_yr, m) >= MIN_MATCH_SCORE:
                 merged[k] = m
-        all_docs = list(merged.values())
+        all_docs = _dedup_raw_docs(list(merged.values()), detect_se_fn)
 
         def _ep_sort_key(m):
             si = _smart_parse_series_info(m.get("file_name", ""), m.get("caption", ""), detect_se_fn)
@@ -1226,7 +1288,7 @@ def setup(ctx):
 
         cap = (
             f"🎬 <b>{html.escape(display_title)}</b>{rate_str}\n"
-            f"📦 ডাটাবেসে পাওয়া গেছে: <b>{len(files_data)}টি Video ফাইল</b>{series_line}\n"
+            f"📦 ডাটাবেসে পাওয়া গেছে: <b>{len(files_data)}টি ইউনিক Video ফাইল</b>{series_line}\n"
             f"🗣️ ভাষা: <b>{html.escape(langs or '❓ অজানা')}</b>\n"
             f"🎞️ কোয়ালিটি: <code>{html.escape(quals)}</code>"
             f"{exists_note}{flt_note}\n\n"
@@ -1289,7 +1351,7 @@ def setup(ctx):
             g["files"].sort(key=lambda x: ((x.get("quality_rank") or 9999), -(x.get("message_id") or 0)))
             queue.append({
                 "g_key": g_key, "clean_title": g["clean_title"], "year": year_str, "flt": flt,
-                "files": _serialize_matched_files(g["files"][:80], max_items=80)
+                "files": _serialize_matched_files(g["files"], max_items=80)
             })
 
         await ctx.set_data("smart_db_matcher", f"missing_q_{admin_uid}", queue)
@@ -1340,7 +1402,7 @@ def setup(ctx):
         cap = (
             f"📋 <b>{year_str}{flt_badge} মিসিং {type_lbl} (বাকি: {total_left} টি)</b>\n\n"
             f"🎬 <b>{html.escape(display_title)}</b>{rate_str}\n"
-            f"📦 ডাটাবেসে পাওয়া গেছে: <b>{len(files_data)}টি Video ফাইল</b>\n"
+            f"📦 ডাটাবেসে পাওয়া গেছে: <b>{len(files_data)}টি ইউনিক Video ফাইল</b>\n"
             f"🗣️ ভাষা: <b>{html.escape(langs or '❓ অজানা')}</b>\n"
             f"🎞️ কোয়ালিটি: <code>{html.escape(quals)}</code>\n\n"
             f"নিচ থেকে ১ ক্লিকে যাচাই ও আপলোড করুন 👇"
@@ -1478,7 +1540,7 @@ def setup(ctx):
             max_existing_rank = max((int(p.get("quality_rank") or 0) for p in existing_parts), default=0)
 
             new_upgrade_files = []
-            for m in g["files"]:
+            for m in _dedup_raw_docs(g["files"], detect_se_fn):
                 if str(m.get("file_id") or "") in existing_fids or round(float(m.get("file_size") or 0), 1) in existing_sizes:
                     continue
                 mq, mr = str(m.get("quality") or "").strip().lower(), int(m.get("quality_rank") or 0)
@@ -1691,7 +1753,6 @@ def setup(ctx):
         start_i = vpage * page_size
         end_i = min(len(files), start_i + page_size)
 
-        # Quick Select Filter Row for Series / Multi-quality lists
         if len(files) > 2:
             avail_quals = []
             for f in files:
@@ -1923,9 +1984,21 @@ def setup(ctx):
         await call.answer()
 
         copied_parts, sel_langs = [], []
+        seen_copy_fids = set()
+        seen_copy_sigs = set()
         for idx in sel:
             if idx >= len(match_doc["files"]): continue
             f = match_doc["files"][idx]
+            fid = str(f.get("file_id") or "").strip()
+            sz = round(float(f.get("file_size") or 0), 2)
+            tag_sig = f.get("short_tag") or f.get("display_name") or ""
+            q_low = str(f.get("quality") or "").strip().lower()
+            lt_low = str(f.get("lang_tag") or "").strip().lower()
+            sig = (sz, tag_sig, q_low, lt_low) if sz > 0 else None
+            if (fid and fid in seen_copy_fids) or (sig and sig in seen_copy_sigs):
+                continue
+            if fid: seen_copy_fids.add(fid)
+            if sig: seen_copy_sigs.add(sig)
             try:
                 copied = await ctx.bot.copy_message(chat_id=storage_id, from_chat_id=f["channel_id"], message_id=f["message_id"])
                 lt = f.get("lang_tag") or ""
@@ -2006,7 +2079,7 @@ def setup(ctx):
             [InlineKeyboardButton(text="🎥 সাধারণ ভিডিও", callback_data="dbm_type:video"), InlineKeyboardButton(text="❌ বাতিল", callback_data="dbm_ign:" + req_id)]
         ])
         lang_txt = f"\n🗣️ ভাষা: <b>{html.escape(lang_summary)}</b>" if lang_summary else ""
-        msg_txt = f"✅ <b>{len(copied_parts)}টি ফাইল</b> প্রস্তুত!{lang_txt}\n\nএটি কোন ধরনের কনটেন্ট?"
+        msg_txt = f"✅ <b>{len(copied_parts)}টি ইউনিক ফাইল</b> প্রস্তুত!{lang_txt}\n\nএটি কোন ধরনের কনটেন্ট?"
         if call.message.photo: await call.message.answer(msg_txt, parse_mode="HTML", reply_markup=kb)
         else: await call.message.edit_text(msg_txt, parse_mode="HTML", reply_markup=kb)
 
@@ -2245,7 +2318,7 @@ def setup(ctx):
                             await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_match_count": len(files_data)}})
                             langs_found = ", ".join(dict.fromkeys(f["lang_badge"] for f in files_data if f.get("lang_badge")))
                             kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f"🔍 ভাষা ও ফাইল যাচাই ({len(files_data)} টি)", callback_data=f"dbm_open:{req_id}")], [InlineKeyboardButton(text="💬 রিপ্লাই দিন", callback_data=f"dbm_rep:{req_id}"), InlineKeyboardButton(text="❌ ডিলিট", callback_data=f"dbm_ign:{req_id}")]])
-                            alert_txt = f"📩 <b>নতুন মুভি রিকোয়েস্ট ম্যাচ পাওয়া গেছে!</b>\n\n👤 <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n🎬 <b>{html.escape(r_title)}</b>{rate_line}\n📦 পাওয়া গেছে: <b>{len(files_data)}টি Video ফাইল</b>\n🗣️ ভাষা: <b>{html.escape(langs_found or '❓ অজানা')}</b>"
+                            alert_txt = f"📩 <b>নতুন মুভি রিকোয়েস্ট ম্যাচ পাওয়া গেছে!</b>\n\n👤 <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n🎬 <b>{html.escape(r_title)}</b>{rate_line}\n📦 পাওয়া গেছে: <b>{len(files_data)}টি ইউনিক Video ফাইল</b>\n🗣️ ভাষা: <b>{html.escape(langs_found or '❓ অজানা')}</b>"
                         else:
                             kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💬 রিপ্লাই দিন", callback_data=f"dbm_rep:{req_id}"), InlineKeyboardButton(text="🔄 আবার খুঁজুন", callback_data=f"dbm_recheck:{req_id}")], [InlineKeyboardButton(text="✅ ডান / মুছে দিন", callback_data=f"dbm_done:{req_id}")]])
                             alert_txt = f"📩 <b>নতুন মুভি রিকোয়েস্ট এসেছে!</b>\n\n👤 <b>{html.escape(r_name)}</b> (<code>{r_uid}</code>)\n🎬 <b>{html.escape(r_title)}</b>{rate_line}\n⚠️ ডাটাবেস ইনডেক্সে এই মুভিটি এখনো নেই।"
