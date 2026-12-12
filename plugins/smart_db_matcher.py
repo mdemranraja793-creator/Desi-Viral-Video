@@ -1,4 +1,5 @@
-import re, html, asyncio
+import io, re, html, asyncio
+from urllib.parse import quote_plus
 from difflib import SequenceMatcher
 from datetime import datetime, timedelta, timezone
 import httpx
@@ -10,14 +11,14 @@ from aiogram import F, types
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, BufferedInputFile
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, BufferedInputFile, InputMediaPhoto
 from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError
 
 PLUGIN_META = {
     "id": "smart_db_matcher",
     "name": "🗄️ Smart DB Auto-Matcher",
-    "version": "2.2",
-    "description": "১০০% স্ট্রিক্ট টাইটেল ম্যাচিং সহ /missing (বাংলা/হিন্দি/সব), /upgrade, স্মার্ট ওয়েব সিরিজ, উন্নত TMDB পোস্টার ও ডুপ্লিকেট ব্লকার।",
+    "version": "2.3",
+    "description": "১০০% স্ট্রিক্ট টাইটেল ম্যাচিং সহ /missing (বাংলা/হিন্দি/সব), /upgrade, ১৬:৯ YouTube-সাইজ মাল্টি-থাম্বনেইল পিকার, অটো-কার্ড ও ডুপ্লিকেট ব্লকার।",
     "default_enabled": True,
     "ui_slot": "profile_tools",
     "config_schema": [
@@ -144,7 +145,6 @@ def _extract_clean_movie_title(file_name: str, caption: str, year_hint: str = ""
     s = re.sub(r"[\[\](){}\-]+", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
     clean_title = s[:75].strip() or "Untitled Movie"
-    # Keep both English alphanumeric AND Bangla Unicode letters in group key!
     key = re.sub(r"[^a-z0-9\u0980-\u09FF\s]", "", clean_title.lower()).strip()
     key = re.sub(r"\s+", " ", key)
     if year_hint and key:
@@ -650,7 +650,6 @@ async def _lookup_tmdb_poster(title: str, year: str, api_key: str, is_series: bo
         headers["Authorization"] = f"Bearer {key}"
 
     clean_q, _ = _extract_clean_movie_title(title, "", year)
-    # Strip trailing leftover noise/stop words for cleaner TMDB query
     q_words = [w for w in clean_q.split() if w.lower() not in {"bangla", "bengali", "hindi", "kolkata", "hoichoi", "chorki", "full", "movie"}]
     search_q = " ".join(q_words).strip() or clean_q or title.strip()
     has_bangla = bool(re.search(r"[\u0980-\u09FF]", search_q))
@@ -671,11 +670,43 @@ async def _lookup_tmdb_poster(title: str, year: str, api_key: str, is_series: bo
             pass
         return []
 
-    def _pick_best(results: list, media_kind: str) -> dict:
+    async def _fetch_multi_backdrops(client: httpx.AsyncClient, ep: str, tmdb_id: int, main_bd_path: str, main_p_path: str) -> list:
+        urls = []
+        if main_bd_path:
+            urls.append(f"https://image.tmdb.org/t/p/w1280{main_bd_path}")
+        if tmdb_id:
+            params = {"include_image_language": "en,hi,bn,null"}
+            if not use_bearer:
+                params["api_key"] = key
+            try:
+                r = await client.get(f"https://api.themoviedb.org/3/{ep}/{tmdb_id}/images", headers=headers, params=params)
+                if r.status_code == 200:
+                    bds = (r.json() or {}).get("backdrops") or []
+                    # Prioritize backdrops with title/language or high rating
+                    bds.sort(key=lambda x: (0 if x.get("iso_639_1") in ("en", "hi", "bn") else 1, -float(x.get("vote_average") or 0), -int(x.get("width") or 0)))
+                    for bd in bds:
+                        fp = bd.get("file_path") or ""
+                        if not fp:
+                            continue
+                        u1280 = f"https://image.tmdb.org/t/p/w1280{fp}"
+                        if u1280 not in urls:
+                            urls.append(u1280)
+                        if len(urls) >= 5:
+                            break
+            except Exception:
+                pass
+        if len(urls) < 5 and main_p_path:
+            pu = f"https://image.tmdb.org/t/p/w780{main_p_path}"
+            if pu not in urls:
+                urls.append(pu)
+        return urls[:5]
+
+    def _pick_best(results: list):
         best_item, best_rank = None, -1.0
         for item in results:
             p_path = item.get("poster_path") or ""
-            if not p_path:
+            b_path = item.get("backdrop_path") or ""
+            if not p_path and not b_path:
                 continue
             t_name = (item.get("title") or item.get("name") or "").strip()
             orig_name = (item.get("original_title") or item.get("original_name") or "").strip()
@@ -703,17 +734,23 @@ async def _lookup_tmdb_poster(title: str, year: str, api_key: str, is_series: bo
             total = sc_t + yr_bonus + pop_bonus + lang_bonus
             if total > best_rank:
                 best_rank = total
-                best_item = (item, t_name, item_yr, p_path)
+                best_item = (item, t_name, item_yr, p_path, b_path)
 
         if not best_item or best_rank < 35.0:
-            return {}
-        item, t_name, item_yr, p_path = best_item
+            return None
+        return best_item
+
+    async def _build_res(client: httpx.AsyncClient, ep: str, picked_tuple) -> dict:
+        item, t_name, item_yr, p_path, b_path = picked_tuple
         yr_show = item_yr or year
         rating = round(float(item.get("vote_average") or 0), 1)
+        backdrops = await _fetch_multi_backdrops(client, ep, item.get("id") or 0, b_path, p_path)
         return {
             "title": f"{t_name} ({yr_show})" if (yr_show and yr_show not in t_name) else t_name,
             "base_title": t_name,
-            "poster_url": f"https://image.tmdb.org/t/p/w500{p_path}",
+            "poster_url": f"https://image.tmdb.org/t/p/w500{p_path}" if p_path else "",
+            "backdrop_url": f"https://image.tmdb.org/t/p/w1280{b_path}" if b_path else "",
+            "thumb_choices": backdrops,
             "rating": rating
         }
 
@@ -721,30 +758,137 @@ async def _lookup_tmdb_poster(title: str, year: str, api_key: str, is_series: bo
     lang_mode = "bn-BD" if has_bangla else "en-US"
 
     try:
-        async with httpx.AsyncClient(timeout=7.0) as client:
+        async with httpx.AsyncClient(timeout=8.0) as client:
             for ep in endpoints:
-                # 1) With release year
                 if year:
                     res_list = await _search_ep(client, ep, search_q, year, lang_mode)
-                    picked = _pick_best(res_list, ep)
+                    picked = _pick_best(res_list)
                     if picked:
-                        return picked
+                        return await _build_res(client, ep, picked)
 
-                # 2) Retry WITHOUT release year (fixes dec-release / missing year mismatch!)
                 res_list = await _search_ep(client, ep, search_q, "", lang_mode)
-                picked = _pick_best(res_list, ep)
+                picked = _pick_best(res_list)
                 if picked:
-                    return picked
+                    return await _build_res(client, ep, picked)
 
-                # 3) If Bangla script failed, try without language filter
                 if has_bangla:
                     res_list = await _search_ep(client, ep, search_q, "", "")
-                    picked = _pick_best(res_list, ep)
+                    picked = _pick_best(res_list)
                     if picked:
-                        return picked
+                        return await _build_res(client, ep, picked)
     except Exception:
         pass
     return {}
+
+def _load_pil_font(size: int):
+    from PIL import ImageFont
+    font_paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    ]
+    for fp in font_paths:
+        try:
+            return ImageFont.truetype(fp, size)
+        except Exception:
+            pass
+    try:
+        return ImageFont.load_default(size=size)
+    except Exception:
+        return ImageFont.load_default()
+
+def _generate_16x9_youtube_thumb(raw_bytes: bytes, title: str, rating: float = 0.0) -> bytes:
+    from PIL import Image, ImageDraw, ImageFilter, ImageOps
+
+    W, H = 1280, 720
+    src = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
+
+    # 1) Blurred dark cinematic 16:9 background
+    bg = ImageOps.fit(src.convert("RGB"), (W, H), method=Image.Resampling.LANCZOS)
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=28)).convert("RGBA")
+    dark_overlay = Image.new("RGBA", (W, H), (8, 12, 26, 175))
+    bg = Image.alpha_composite(bg, dark_overlay)
+
+    # 2) Check if source is already landscape or portrait
+    is_portrait = src.height >= src.width
+    ascii_title = re.sub(r"[^\x20-\x7E]+", " ", str(title or "")).strip()
+    ascii_title = re.sub(r"\s+", " ", ascii_title)
+
+    if is_portrait and len(ascii_title) >= 2:
+        # Place crisp framed poster on left + sleek title & badge on right
+        p_h = 620
+        p_w = max(240, min(460, int(src.width * (p_h / max(1, src.height)))))
+        poster = src.resize((p_w, p_h), Image.Resampling.LANCZOS)
+
+        mask = Image.new("L", (p_w, p_h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, p_w, p_h), radius=28, fill=255)
+        poster.putalpha(mask)
+
+        px, py = 72, (H - p_h) // 2
+        glow = Image.new("RGBA", (p_w + 12, p_h + 12), (0, 0, 0, 0))
+        ImageDraw.Draw(glow).rounded_rectangle((0, 0, p_w + 11, p_h + 11), radius=32, fill=(34, 211, 238, 120))
+        bg.paste(glow, (px - 6, py - 6), glow)
+        bg.paste(poster, (px, py), poster)
+
+        draw = ImageDraw.Draw(bg)
+        tx = px + p_w + 64
+        max_tw = W - tx - 64
+
+        f_badge = _load_pil_font(26)
+        f_title = _load_pil_font(56)
+        f_sub = _load_pil_font(28)
+
+        # Top badge pill
+        badge_txt = f"TMDB {rating}  |  FULL HD" if rating > 0 else "FULL HD  |  STREAM NOW"
+        draw.rounded_rectangle((tx, 155, tx + 360, 206), radius=24, fill=(34, 211, 238, 230))
+        draw.text((tx + 24, 166), badge_txt, font=f_badge, fill=(7, 10, 20, 255))
+
+        # Word-wrap ASCII title into max 3 lines
+        words = ascii_title.split()
+        lines, cur = [], ""
+        for w_tok in words:
+            test = (cur + " " + w_tok).strip()
+            bbox = draw.textbbox((0, 0), test, font=f_title)
+            if (bbox[2] - bbox[0]) <= max_tw:
+                cur = test
+            else:
+                if cur:
+                    lines.append(cur)
+                cur = w_tok
+            if len(lines) >= 3:
+                break
+        if cur and len(lines) < 3:
+            lines.append(cur)
+
+        ty = 245
+        for ln in lines:
+            draw.text((tx + 3, ty + 3), ln, font=f_title, fill=(0, 0, 0, 200))
+            draw.text((tx, ty), ln, font=f_title, fill=(255, 255, 255, 255))
+            ty += 74
+
+        # Bottom watch pill
+        draw.rounded_rectangle((tx, min(580, ty + 28), tx + 270, min(638, ty + 86)), radius=28, fill=(244, 63, 94, 235))
+        draw.text((tx + 34, min(592, ty + 40)), "WATCH NOW  >", font=f_sub, fill=(255, 255, 255, 255))
+    else:
+        # Center framed image on blurred 16:9 canvas (safe for Bangla-only titles or wide images)
+        scale = min((W - 80) / max(1, src.width), (H - 60) / max(1, src.height))
+        nw, nh = max(100, int(src.width * scale)), max(100, int(src.height * scale))
+        fg = src.resize((nw, nh), Image.Resampling.LANCZOS)
+        mask = Image.new("L", (nw, nh), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, nw, nh), radius=24, fill=255)
+        fg.putalpha(mask)
+        bg.paste(fg, ((W - nw) // 2, (H - nh) // 2), fg)
+
+        if rating > 0:
+            draw = ImageDraw.Draw(bg)
+            f_badge = _load_pil_font(26)
+            draw.rounded_rectangle((36, 36, 235, 86), radius=20, fill=(250, 204, 21, 235))
+            draw.text((54, 46), f"TMDB {rating}", font=f_badge, fill=(10, 12, 20, 255))
+
+    out = io.BytesIO()
+    bg.convert("RGB").save(out, format="JPEG", quality=92)
+    return out.getvalue()
 
 def setup(ctx):
     main_ns = ctx.verify_telegram_init_data.__globals__
@@ -1269,7 +1413,6 @@ def setup(ctx):
             ]
         })
 
-        # Direct language pre-filter in MongoDB so Bangla/Hindi/etc. are NEVER pushed out by 1500 other-language posts!
         if flt == "bangla":
             and_conds.append({
                 "$or": [
@@ -1365,6 +1508,8 @@ def setup(ctx):
         tmdb_info = await _lookup_tmdb_poster(eff_title, yr, tmdb_key, is_series=is_series)
         display_title = tmdb_info.get("title") or (f"{eff_title} ({yr})" if yr else eff_title)
         poster_url = tmdb_info.get("poster_url") or (existing_vid.get("thumbnail", "") if existing_vid else "")
+        backdrop_url = tmdb_info.get("backdrop_url") or ""
+        thumb_choices = tmdb_info.get("thumb_choices") or []
         rating = tmdb_info.get("rating") or 0
 
         langs = ", ".join(dict.fromkeys(f["lang_badge"] for f in files_data if f.get("lang_badge")))
@@ -1390,6 +1535,9 @@ def setup(ctx):
             "is_upgrade": is_up_mode,
             "upgrade_vid_id": str(existing_vid["_id"]) if existing_vid else "",
             "missing_poster_url": poster_url,
+            "missing_backdrop_url": backdrop_url,
+            "thumb_choices": thumb_choices,
+            "tmdb_rating": rating,
             "files": files_data,
             "selected": list(range(len(files_data))),
             "vpage": 0,
@@ -1423,9 +1571,10 @@ def setup(ctx):
             f"নিচ থেকে ১ ক্লিকে যাচাই ও আপলোড করুন 👇"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=btns)
+        preview_photo = backdrop_url or poster_url
         try:
-            if poster_url:
-                await ctx.bot.send_photo(admin_uid, photo=poster_url, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
+            if preview_photo:
+                await ctx.bot.send_photo(admin_uid, photo=preview_photo, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
             else:
                 await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
         except Exception:
@@ -1468,11 +1617,9 @@ def setup(ctx):
 
         queue = []
         for g_key, g in groups.items():
-            # 1) Direct file_id check against already uploaded parts in app
             if any(str(f.get("file_id") or "").strip() in live_fids for f in g["files"]):
                 continue
 
-            # 2) Noise-stripped Core Title check against all live app titles
             _, _, q_toks, _ = _analyze_title_tokens(g["clean_title"], year_str, strip_noise=True)
             q_sig = {w for w in q_toks if w not in TITLE_CONNECTOR_WORDS} or set(q_toks)
             if not q_sig:
@@ -1515,7 +1662,6 @@ def setup(ctx):
             tmdb_info = await _lookup_tmdb_poster(clean_t, year_str, tmdb_key, is_series=is_series)
             tmdb_base = tmdb_info.get("base_title") or ""
 
-            # Extra safety: if TMDB resolved clean English name already exists in app, skip automatically!
             if tmdb_base:
                 live_hit = await _find_matching_live_video(tmdb_base, year_str, only_published=False, strip_noise=True)
                 if live_hit:
@@ -1526,6 +1672,8 @@ def setup(ctx):
             total_left = len(queue)
             display_title = tmdb_info.get("title") or f"{clean_t} ({year_str})"
             poster_url = tmdb_info.get("poster_url") or ""
+            backdrop_url = tmdb_info.get("backdrop_url") or ""
+            thumb_choices = tmdb_info.get("thumb_choices") or []
             rating = tmdb_info.get("rating") or 0
 
             fake_req_id = str(ObjectId())
@@ -1535,7 +1683,11 @@ def setup(ctx):
                 "req_title": display_title,
                 "req_lang": flt.title() if flt in ("hindi", "bangla", "english", "dual") else "",
                 "from_missing": True, "missing_g_key": item["g_key"], "missing_admin_uid": admin_uid,
-                "missing_poster_url": poster_url, "files": files_data,
+                "missing_poster_url": poster_url,
+                "missing_backdrop_url": backdrop_url,
+                "thumb_choices": thumb_choices,
+                "tmdb_rating": rating,
+                "files": files_data,
                 "selected": list(range(len(files_data))), "vpage": 0, "status": "pending"
             }
             await ctx.set_data("smart_db_matcher", f"match_{fake_req_id}", match_doc)
@@ -1559,8 +1711,9 @@ def setup(ctx):
                 [InlineKeyboardButton(text="⏭️ স্কিপ / লিস্ট থেকে সরান", callback_data=f"dbm_ms_skip:{fake_req_id}"), InlineKeyboardButton(text="🛑 কিউ বন্ধ করুন", callback_data="dbm_ms_stop")]
             ])
 
+            preview_photo = backdrop_url or poster_url
             try:
-                if poster_url: await ctx.bot.send_photo(admin_uid, photo=poster_url, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
+                if preview_photo: await ctx.bot.send_photo(admin_uid, photo=preview_photo, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
                 else: await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
             except Exception:
                 await ctx.bot.send_message(admin_uid, text=cap, parse_mode="HTML", reply_markup=kb)
@@ -2222,7 +2375,10 @@ def setup(ctx):
             dbm_from_missing=bool(match_doc.get("from_missing")),
             dbm_missing_g_key=match_doc.get("missing_g_key", ""),
             dbm_missing_admin_uid=match_doc.get("missing_admin_uid") or call.from_user.id,
-            dbm_missing_poster_url=match_doc.get("missing_poster_url", "")
+            dbm_missing_poster_url=match_doc.get("missing_poster_url", ""),
+            dbm_missing_backdrop_url=match_doc.get("missing_backdrop_url", ""),
+            dbm_thumb_choices=match_doc.get("thumb_choices") or [],
+            dbm_tmdb_rating=match_doc.get("tmdb_rating") or 0
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🎬 Movie", callback_data="dbm_type:movie"), InlineKeyboardButton(text="📺 Web Series", callback_data="dbm_type:series")],
@@ -2249,6 +2405,74 @@ def setup(ctx):
         await call.message.edit_text("📂 <b>Category</b> সিলেক্ট করুন:", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
         await call.answer()
 
+    def _build_thumb_menu_kb(data: dict) -> InlineKeyboardMarkup:
+        rows = []
+        bd_url = str(data.get("dbm_missing_backdrop_url") or "").strip()
+        p_url = str(data.get("dbm_missing_poster_url") or "").strip()
+        choices = data.get("thumb_choices") or data.get("dbm_thumb_choices") or []
+
+        if bd_url:
+            rows.append([InlineKeyboardButton(text="🎞️ TMDB ১৬:৯ থাম্বনেইল ব্যবহার করুন", callback_data="dbm_use_tmdb_bd")])
+        elif p_url:
+            rows.append([InlineKeyboardButton(text="🖼️ TMDB পোস্টারটাই ব্যবহার করুন", callback_data="dbm_use_tmdb_thumb")])
+
+        if len(choices) >= 2:
+            rows.append([InlineKeyboardButton(text=f"🖼️ {len(choices)}টি থাম্বনেইল গ্যালারি দেখুন ও বাছাই করুন", callback_data="dbm_pick_gallery")])
+
+        if p_url or bd_url:
+            rows.append([InlineKeyboardButton(text="🎨 ১৬:৯ অটো-কার্ড বানান (YouTube সাইজ)", callback_data="dbm_make_16x9")])
+
+        req_t = str(data.get("dbm_req_title") or "").strip()
+        clean_search, _ = _extract_clean_movie_title(req_t, "", "")
+        g_q = quote_plus(f"{clean_search or req_t} movie 16:9 thumbnail hd")
+        google_url = f"https://www.google.com/search?tbm=isch&q={g_q}"
+        rows.append([
+            InlineKeyboardButton(text="🔍 Google-এ খুঁজুন", url=google_url),
+            InlineKeyboardButton(text="🟡 Skip", callback_data="dbm_skip_thumb")
+        ])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    async def _save_image_bytes_as_thumb(raw_bytes: bytes, title_hint: str = "thumb.jpg") -> tuple:
+        proc_bytes = await asyncio.to_thread(main_ns["process_image_bytes_to_webp"], raw_bytes)
+        thumb_url, fid, thumb_mid = "", "", None
+        try:
+            thumb_url = await main_ns["upload_to_any_cdn"](proc_bytes)
+        except Exception:
+            thumb_url = ""
+        storage_id = main_ns.get("STORAGE_CHANNEL_ID")
+        if storage_id:
+            try:
+                sent_p = await ctx.bot.send_photo(storage_id, photo=BufferedInputFile(raw_bytes, filename=title_hint))
+                fid, thumb_mid = sent_p.photo[-1].file_id, sent_p.message_id
+            except Exception:
+                pass
+        return thumb_url, fid, thumb_mid
+
+    async def _download_image_bytes(url: str) -> bytes:
+        if not url or not url.startswith(("http://", "https://")):
+            return b""
+        hdrs = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+        }
+        try:
+            async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=hdrs) as client:
+                r = await client.get(url)
+                ctype = (r.headers.get("content-type") or "").lower()
+                if r.status_code == 200 and len(r.content) > 800 and ("image" in ctype or url.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))):
+                    return r.content
+                # Fallback verify via PIL in case server didn't send image content-type
+                if r.status_code == 200 and len(r.content) > 800:
+                    try:
+                        from PIL import Image
+                        Image.open(io.BytesIO(r.content)).verify()
+                        return r.content
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        return b""
+
     @ctx.bot_router.callback_query(F.data.startswith("dbm_cat:"))
     async def cb_dbm_cat(call: types.CallbackQuery, state: FSMContext):
         if call.from_user.id not in ctx.ADMIN_IDS: return
@@ -2259,12 +2483,30 @@ def setup(ctx):
             if cat_obj: await state.update_data(dbm_cat=cat_obj["id"], dbm_cat_name=cat_obj["name"], dbm_is18=bool(cat_obj.get("is_18", False)))
 
         data = await state.get_data()
+        # If user request didn't fetch TMDB backdrops yet, fetch now!
+        if not data.get("dbm_missing_backdrop_url") and not data.get("dbm_missing_poster_url"):
+            tmdb_key = await _get_tmdb_key()
+            if tmdb_key and data.get("dbm_req_title"):
+                is_ser = (data.get("dbm_ctype") == "series")
+                t_info = await _lookup_tmdb_poster(str(data.get("dbm_req_title")), "", tmdb_key, is_series=is_ser)
+                if t_info:
+                    await state.update_data(
+                        dbm_missing_poster_url=t_info.get("poster_url") or "",
+                        dbm_missing_backdrop_url=t_info.get("backdrop_url") or "",
+                        dbm_thumb_choices=t_info.get("thumb_choices") or [],
+                        dbm_tmdb_rating=t_info.get("rating") or 0
+                    )
+                    data = await state.get_data()
+
         await state.set_state(DbMatcherState.waiting_thumb)
-        rows = []
-        if data.get("dbm_missing_poster_url"):
-            rows.append([InlineKeyboardButton(text="🖼️ TMDB পোস্টারটাই ব্যবহার করুন", callback_data="dbm_use_tmdb_thumb")])
-        rows.append([InlineKeyboardButton(text="🟡 Skip Thumbnail", callback_data="dbm_skip_thumb")])
-        await call.message.edit_text("🖼️ এখন মুভির <b>Thumbnail ছবি</b> পাঠান (অথবা নিচের বাটন চাপুন):", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        kb = _build_thumb_menu_kb(data)
+        await call.message.edit_text(
+            "🖼️ এখন মুভির <b>Thumbnail (১৬:৯ YouTube সাইজ)</b> সেট করুন:\n\n"
+            "• সরাসরি গ্যালারি থেকে <b>ছবি পাঠান</b>, অথবা\n"
+            "• Google থেকে কপি করা <b>ছবির লিংক (https://...) পেস্ট করুন</b>, অথবা\n"
+            "• নিচের স্মার্ট অপশনগুলো থেকে ১ ক্লিকে বেছে নিন 👇",
+            parse_mode="HTML", reply_markup=kb
+        )
         await call.answer()
 
     async def _ask_title_step(target_msg, state: FSMContext, edit_mode: bool):
@@ -2284,6 +2526,26 @@ def setup(ctx):
         txt = f"✏️ এখন মুভির <b>Title</b> লিখুন{lang_note}\n(অথবা নিচের রেডি বাটনে চাপুন):"
         await (target_msg.edit_text(txt, parse_mode="HTML", reply_markup=kb) if edit_mode else target_msg.reply(txt, parse_mode="HTML", reply_markup=kb))
 
+    async def _apply_url_as_thumb(target_msg, state: FSMContext, img_url: str, edit_mode: bool, label: str = "ছবি"):
+        raw_bytes = await _download_image_bytes(img_url)
+        thumb_url, fid, thumb_mid = "", "", None
+        if raw_bytes:
+            thumb_url, fid, thumb_mid = await _save_image_bytes_as_thumb(raw_bytes, "thumb.jpg")
+        if not thumb_url and not fid:
+            thumb_url = img_url
+        await state.update_data(dbm_thumb=thumb_url or img_url, dbm_thumb_fid=fid, dbm_thumb_mid=thumb_mid)
+        await _ask_title_step(target_msg, state, edit_mode=edit_mode)
+
+    @ctx.bot_router.callback_query(DbMatcherState.waiting_thumb, F.data == "dbm_use_tmdb_bd")
+    async def cb_dbm_use_tmdb_bd(call: types.CallbackQuery, state: FSMContext):
+        data = await state.get_data()
+        bd_url = str(data.get("dbm_missing_backdrop_url") or data.get("dbm_missing_poster_url") or "").strip()
+        if not bd_url:
+            await call.answer("১৬:৯ থাম্বনেইল পাওয়া যায়নি!", show_alert=True); return
+        await call.message.edit_text("⏳ TMDB ১৬:৯ থাম্বনেইল প্রসেসিং ও সেভ হচ্ছে...")
+        await call.answer()
+        await _apply_url_as_thumb(call.message, state, bd_url, edit_mode=True)
+
     @ctx.bot_router.callback_query(DbMatcherState.waiting_thumb, F.data == "dbm_use_tmdb_thumb")
     async def cb_dbm_use_tmdb_thumb(call: types.CallbackQuery, state: FSMContext):
         data = await state.get_data()
@@ -2292,30 +2554,118 @@ def setup(ctx):
             await call.answer("পোস্টার পাওয়া যায়নি!", show_alert=True); return
         await call.message.edit_text("⏳ TMDB পোস্টার প্রসেসিং ও সেভ হচ্ছে...")
         await call.answer()
-        thumb_url, fid, thumb_mid = "", "", None
+        await _apply_url_as_thumb(call.message, state, p_url, edit_mode=True)
+
+    @ctx.bot_router.callback_query(DbMatcherState.waiting_thumb, F.data == "dbm_make_16x9")
+    async def cb_dbm_make_16x9(call: types.CallbackQuery, state: FSMContext):
+        data = await state.get_data()
+        src_url = str(data.get("dbm_missing_poster_url") or data.get("dbm_missing_backdrop_url") or "").strip()
+        if not src_url:
+            await call.answer("ছবি পাওয়া যায়নি!", show_alert=True); return
+        await call.message.edit_text("🎨 <b>১৬:৯ YouTube-সাইজ থাম্বনেইল</b> তৈরি ও সেভ হচ্ছে...", parse_mode="HTML")
+        await call.answer()
+
+        raw_bytes = await _download_image_bytes(src_url)
+        if not raw_bytes:
+            await call.message.edit_text("⚠️ সোর্স ছবি ডাউনলোড করা যায়নি! নিচের অপশন থেকে বেছে নিন:", reply_markup=_build_thumb_menu_kb(data))
+            return
         try:
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-                r = await client.get(p_url)
-                if r.status_code == 200 and len(r.content) > 1000:
-                    raw_bytes = r.content
-                    proc_bytes = await asyncio.to_thread(main_ns["process_image_bytes_to_webp"], raw_bytes)
-                    try: thumb_url = await main_ns["upload_to_any_cdn"](proc_bytes)
-                    except Exception: thumb_url = p_url
-                    storage_id = main_ns.get("STORAGE_CHANNEL_ID")
-                    if storage_id:
-                        try:
-                            sent_p = await ctx.bot.send_photo(storage_id, photo=BufferedInputFile(raw_bytes, filename="tmdb.jpg"))
-                            fid, thumb_mid = sent_p.photo[-1].file_id, sent_p.message_id
-                        except Exception: pass
+            card_bytes = await asyncio.to_thread(
+                _generate_16x9_youtube_thumb,
+                raw_bytes,
+                str(data.get("dbm_req_title") or ""),
+                float(data.get("dbm_tmdb_rating") or 0)
+            )
+            thumb_url, fid, thumb_mid = await _save_image_bytes_as_thumb(card_bytes, "yt_card_16x9.jpg")
+            await state.update_data(dbm_thumb=thumb_url, dbm_thumb_fid=fid, dbm_thumb_mid=thumb_mid)
+            try:
+                await call.message.answer_photo(photo=BufferedInputFile(card_bytes, filename="preview.jpg"), caption="✅ <b>১৬:৯ অটো-কার্ড তৈরি হয়েছে!</b>", parse_mode="HTML")
+            except Exception:
+                pass
+            await _ask_title_step(call.message, state, edit_mode=False)
+        except Exception as ex:
+            print(f"[SmartDB 16x9 Gen Error] {ex}")
+            await _apply_url_as_thumb(call.message, state, src_url, edit_mode=True)
+
+    @ctx.bot_router.callback_query(DbMatcherState.waiting_thumb, F.data == "dbm_pick_gallery")
+    async def cb_dbm_pick_gallery(call: types.CallbackQuery, state: FSMContext):
+        data = await state.get_data()
+        choices = list(data.get("dbm_thumb_choices") or [])
+        if not choices:
+            await call.answer("অতিরিক্ত থাম্বনেইল পাওয়া যায়নি!", show_alert=True); return
+        await call.answer("⏳ গ্যালারি পাঠানো হচ্ছে...")
+        await call.message.edit_text("⏳ ৪-৫টি থাম্বনেইল ডাউনলোড করে পাঠানো হচ্ছে...")
+
+        dl_results = await asyncio.gather(*[_download_image_bytes(u) for u in choices[:5]])
+        media, valid_urls = [], []
+        for idx, (u, b) in enumerate(zip(choices[:5], dl_results)):
+            if b:
+                valid_urls.append(u)
+                num_i = len(valid_urls)
+                media.append(InputMediaPhoto(media=BufferedInputFile(b, filename=f"t{num_i}.jpg"), caption=f"🖼️ অপশন #{num_i}" if num_i == 1 else f"#{num_i}"))
+
+        if not media:
+            await call.message.edit_text("⚠️ ছবিগুলো লোড করা যায়নি। Google থেকে লিংক বা ছবি পাঠান:", reply_markup=_build_thumb_menu_kb(data))
+            return
+
+        await state.update_data(dbm_thumb_choices=valid_urls)
+        try:
+            await call.message.answer_media_group(media=media)
         except Exception:
-            thumb_url = p_url
-        await state.update_data(dbm_thumb=thumb_url or p_url, dbm_thumb_fid=fid, dbm_thumb_mid=thumb_mid)
-        await _ask_title_step(call.message, state, edit_mode=True)
+            for i, u in enumerate(valid_urls, start=1):
+                try: await call.message.answer_photo(photo=u, caption=f"🖼️ অপশন #{i}")
+                except Exception: pass
+
+        num_emojis = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"]
+        pick_row = [InlineKeyboardButton(text=f"{num_emojis[i]} #{i+1}", callback_data=f"dbm_choose_thumb:{i}") for i in range(len(valid_urls))]
+        kb_rows = [pick_row]
+        if data.get("dbm_missing_poster_url") or data.get("dbm_missing_backdrop_url"):
+            kb_rows.append([InlineKeyboardButton(text="🎨 ১৬:৯ অটো-কার্ড বানান", callback_data="dbm_make_16x9")])
+        kb_rows.append([InlineKeyboardButton(text="🔙 ফিরে যান", callback_data="dbm_thumb_back"), InlineKeyboardButton(text="🟡 Skip", callback_data="dbm_skip_thumb")])
+        await call.message.answer("👆 ওপরের ছবিগুলো থেকে পছন্দের <b>নম্বর বাটনে ক্লিক করুন</b> (অথবা Google থেকে ছবির লিংক পেস্ট করুন):", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows))
+
+    @ctx.bot_router.callback_query(DbMatcherState.waiting_thumb, F.data == "dbm_thumb_back")
+    async def cb_dbm_thumb_back(call: types.CallbackQuery, state: FSMContext):
+        data = await state.get_data()
+        await call.message.edit_text(
+            "🖼️ <b>Thumbnail (১৬:৯)</b> অপশন বেছে নিন অথবা ছবি / ছবির লিংক পাঠান:",
+            parse_mode="HTML", reply_markup=_build_thumb_menu_kb(data)
+        )
+        await call.answer()
+
+    @ctx.bot_router.callback_query(DbMatcherState.waiting_thumb, F.data.startswith("dbm_choose_thumb:"))
+    async def cb_dbm_choose_thumb(call: types.CallbackQuery, state: FSMContext):
+        idx = int(call.data.split(":", 1)[1])
+        data = await state.get_data()
+        choices = list(data.get("dbm_thumb_choices") or [])
+        if idx >= len(choices):
+            await call.answer("❌ অপশনটি পাওয়া যায়নি!", show_alert=True); return
+        await call.message.edit_text(f"⏳ অপশন #{idx + 1} থাম্বনেইল প্রসেসিং ও সেভ হচ্ছে...")
+        await call.answer()
+        await _apply_url_as_thumb(call.message, state, choices[idx], edit_mode=True)
 
     @ctx.bot_router.callback_query(DbMatcherState.waiting_thumb, F.data == "dbm_skip_thumb")
     async def cb_dbm_skip_thumb(call: types.CallbackQuery, state: FSMContext):
         await state.update_data(dbm_thumb="", dbm_thumb_fid="", dbm_thumb_mid=None)
         await _ask_title_step(call.message, state, edit_mode=True); await call.answer()
+
+    @ctx.bot_router.message(DbMatcherState.waiting_thumb, F.text)
+    async def handle_dbm_thumb_url(message: types.Message, state: FSMContext):
+        if message.from_user.id not in ctx.ADMIN_IDS: return
+        txt = (message.text or "").strip()
+        m_url = re.search(r"https?://\S+", txt)
+        if not m_url:
+            await message.reply("⚠️ অনুগ্রহ করে সরাসরি একটি <b>ছবি পাঠান</b> অথবা সঠিক <b>ছবির লিংক (https://...)</b> পেস্ট করুন!", parse_mode="HTML")
+            return
+        img_url = m_url.group(0).rstrip(".,;)>\"'")
+        wait_m = await message.reply("⏳ লিংক থেকে ছবি ডাউনলোড ও WebP প্রসেসিং হচ্ছে...")
+        raw_bytes = await _download_image_bytes(img_url)
+        if not raw_bytes:
+            await wait_m.edit_text("⚠️ এই লিংকে সরাসরি কোনো ছবি পাওয়া যায়নি! (Google Images-এ ছবির ওপর চেপে ধরে <b>Copy Image Link / Open Image</b> দিয়ে সরাসরি ছবির লিংক দিন অথবা ছবিটি সেভ করে পাঠান।)")
+            return
+        thumb_url, fid, thumb_mid = await _save_image_bytes_as_thumb(raw_bytes, "google_thumb.jpg")
+        await state.update_data(dbm_thumb=thumb_url or img_url, dbm_thumb_fid=fid, dbm_thumb_mid=thumb_mid)
+        await _ask_title_step(wait_m, state, edit_mode=True)
 
     @ctx.bot_router.message(DbMatcherState.waiting_thumb, F.photo | F.document)
     async def handle_dbm_thumb(message: types.Message, state: FSMContext):
@@ -2463,7 +2813,7 @@ def setup(ctx):
                             db_chs = _get_configured_channel_ids(p_cfg)
                             full_m = await _pull_all_series_episodes(clean_name or raw_no_yr or r_title, matches, db_chs, year_hint=parsed_yr)
                             files_data = _serialize_matched_files(full_m, max_items=80)
-                            match_doc = {"req_id": req_id, "req_user_id": r_uid, "req_user_name": r_name, "req_title": r_title, "req_lang": req_lang, "files": files_data, "selected": list(range(len(files_data))), "vpage": 0, "status": "pending"}
+                            match_doc = {"req_id": req_id, "req_user_id": r_uid, "req_user_name": r_name, "req_title": r_title, "req_lang": req_lang, "missing_poster_url": poster_url, "tmdb_rating": tmdb_rating, "files": files_data, "selected": list(range(len(files_data))), "vpage": 0, "status": "pending"}
                             await ctx.set_data("smart_db_matcher", f"match_{req_id}", match_doc)
                             await requests_col.update_one({"_id": req["_id"]}, {"$set": {"dbm_match_count": len(files_data)}})
                             langs_found = ", ".join(dict.fromkeys(f["lang_badge"] for f in files_data if f.get("lang_badge")))
