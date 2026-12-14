@@ -317,6 +317,18 @@
     <div id="partTabs" class="flex gap-2 overflow-x-auto no-scrollbar pt-1"></div>
     <div id="partsList" class="space-y-2.5"></div>
     <div id="plugin-slot-detail_below" class="hidden space-y-3 pt-2"></div>
+
+    <!-- Same Category Suggested Content Below Download Files -->
+    <section id="detailRelatedSec" class="hidden pt-4 space-y-3 border-t border-white/10">
+      <div class="flex items-center justify-between gap-2">
+        <h3 id="detailRelatedTitle" class="text-sm font-bold text-cyan-300 flex items-center gap-1.5">🎬 একই ক্যাটাগরির আরও কনটেন্ট</h3>
+        <button id="detailRelatedMoreCatBtn" onclick="openRelatedCategoryInHome()" class="hidden text-[11px] text-cyan-400 font-semibold shrink-0">সব দেখুন →</button>
+      </div>
+      <div id="detailRelatedGrid" class="grid grid-cols-1 gap-4"></div>
+      <div id="detailRelatedSentinel" class="py-3 flex justify-center">
+        <div id="detailRelatedSpinner" class="hidden w-6 h-6 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin"></div>
+      </div>
+    </section>
   </main>
 
   <!-- UNIVERSAL PLUGIN MODAL -->
@@ -500,6 +512,9 @@ let lastTab = "home", supPhotoBase64 = "", chatPollInt = null, toastTimer = null
 let AD_SLOT_SEQ = 0, LAST_CHAT_MSGS = [], CHAT_REPLY = { name: "", text: "" };
 let mysteryBusy = false, mysteryInt = null;
 let CUR_CAT = "all", age18Confirmed = false, pending18Cat = "";
+let VIDEO_DETAIL_CACHE = {}, RELATED_CAT_CACHE = {};
+let relPage = 1, relHasMore = false, relLoading = false, relReqSeq = 0;
+let relCatId = "all", relIs18 = false, relRenderedIds = new Set(), relCurrentVidId = "";
 
 const FALLBACK_THUMB = "data:image/svg+xml;utf8," + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e1b4b"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><circle cx="320" cy="165" r="36" fill="rgba(34,211,238,0.18)" stroke="#22d3ee" stroke-width="2"/><polygon points="310,149 340,165 310,181" fill="#22d3ee"/><text x="320" y="232" font-family="sans-serif" font-size="16" font-weight="bold" fill="#94a3b8" text-anchor="middle">Poster Loading / Unavailable</text></svg>'
@@ -601,11 +616,23 @@ window.addEventListener("popstate", (e) => {
     return;
   }
   const view = e.state?.view || "home";
-  if (view === "detail" && CUR_VID) {
-    _renderDetailUI();
-  } else {
-    _renderTabUI(view === "detail" ? "home" : view, false);
+  if (view === "detail") {
+    const vidId = e.state?.vidId;
+    if (vidId && VIDEO_DETAIL_CACHE[vidId]) {
+      CUR_VID = VIDEO_DETAIL_CACHE[vidId];
+      CUR_SEASON = 0;
+      CUR_SERIES_FILTER = "all";
+      relCurrentVidId = "";
+      _renderDetailUI();
+      window.scrollTo({ top: 0, behavior: "instant" });
+      return;
+    }
+    if (CUR_VID) {
+      _renderDetailUI();
+      return;
+    }
   }
+  _renderTabUI(view === "detail" ? "home" : view, false);
 });
 
 function getSaved() { try { return JSON.parse(localStorage.getItem("vv_saved") || "[]"); } catch { return []; } }
@@ -695,6 +722,7 @@ async function reloadVideoThumb(id, e) {
     const res = await api(`/api/video/${id}/reload-thumb`, "POST");
     const newUrl = res.thumbnail;
     if (ALL_VIDEOS_MAP[id]) ALL_VIDEOS_MAP[id].thumbnail = newUrl;
+    if (VIDEO_DETAIL_CACHE[id]) VIDEO_DETAIL_CACHE[id].thumbnail = newUrl;
     if (CUR_VID && CUR_VID.id === id) {
       CUR_VID.thumbnail = newUrl;
       document.getElementById("detThumb").src = newUrl;
@@ -964,6 +992,7 @@ async function init() {
 
     await loadVideos(true);
     setupInfiniteScroll();
+    setupDetailRelatedScroll();
     startLiveActivityLoop();
 
     const startParam = tg.initDataUnsafe?.start_param || "";
@@ -1532,6 +1561,144 @@ function setupInfiniteScroll() {
   obs.observe(sentinel);
 }
 
+// ---------------- DETAIL PAGE SAME-CATEGORY SUGGESTIONS ----------------
+function _resolveVideoCatInfo(vid) {
+  const cats = CONFIG.categories || [];
+  const rawCatId = String(vid.category_id || "").trim();
+  const rawCatName = String(vid.category_name || "").trim().toLowerCase();
+  let catObj = null;
+  if (rawCatId) catObj = cats.find(c => String(c.id) === rawCatId) || null;
+  if (!catObj && rawCatName) catObj = cats.find(c => String(c.name || "").trim().toLowerCase() === rawCatName) || null;
+  if (!catObj && vid.is_18) catObj = cats.find(c => Boolean(c.is_18)) || null;
+  const is18 = Boolean(vid.is_18 || (catObj && catObj.is_18));
+  const catId = catObj ? String(catObj.id) : "all";
+  const catName = catObj ? catObj.name : (vid.category_name || "");
+  return { catId, catName, is18 };
+}
+
+function _appendRelatedItems(items) {
+  const grid = document.getElementById("detailRelatedGrid");
+  let htmlChunk = "";
+  for (const v of items) {
+    if (!v || !v.id || relRenderedIds.has(v.id)) continue;
+    if (!relIs18 && v.is_18) continue;
+    if (relIs18 && relCatId === "all" && !v.is_18) continue;
+    relRenderedIds.add(v.id);
+    htmlChunk += buildCineCard(v);
+  }
+  if (htmlChunk) {
+    grid.insertAdjacentHTML("beforeend", htmlChunk);
+  }
+}
+
+async function loadDetailRelated(reset=false) {
+  if (!CUR_VID) return;
+  const sec = document.getElementById("detailRelatedSec");
+  const grid = document.getElementById("detailRelatedGrid");
+  const titleEl = document.getElementById("detailRelatedTitle");
+  const moreBtn = document.getElementById("detailRelatedMoreCatBtn");
+  const spinner = document.getElementById("detailRelatedSpinner");
+
+  const vid = CUR_VID;
+  const info = _resolveVideoCatInfo(vid);
+
+  if (reset) {
+    relCurrentVidId = vid.id;
+    relCatId = info.catId;
+    relIs18 = info.is18;
+    relPage = 1;
+    relHasMore = true;
+    relLoading = false;
+    relRenderedIds = new Set([vid.id]);
+    relReqSeq++;
+
+    titleEl.innerText = relIs18
+      ? `🔞 ${info.catName ? info.catName + " — " : ""}আরও ১৮+ কনটেন্ট`
+      : (info.catName ? `📂 ${info.catName} — আরও কনটেন্ট` : "🎬 একই ধরনের আরও কনটেন্ট");
+    moreBtn.classList.toggle("hidden", relCatId === "all");
+    sec.classList.remove("hidden");
+
+    const cacheKey = `${relCatId}:${relIs18 ? 1 : 0}`;
+    const cached = RELATED_CAT_CACHE[cacheKey];
+    if (cached && (Date.now() - cached.ts) < 180000) {
+      grid.innerHTML = "";
+      _appendRelatedItems(cached.items);
+      relHasMore = cached.hasMore;
+      if (grid.children.length === 0 && !relHasMore) {
+        sec.classList.add("hidden");
+      }
+      return;
+    }
+
+    grid.innerHTML = `<div class="h-48 rounded-2xl shimmer"></div><div class="h-48 rounded-2xl shimmer"></div>`;
+  } else {
+    if (relLoading || !relHasMore) return;
+    relPage++;
+  }
+
+  const mySeq = relReqSeq;
+  const targetVidId = vid.id;
+  relLoading = true;
+  if (!reset) spinner.classList.remove("hidden");
+
+  try {
+    const allow18 = relIs18 ? 1 : 0;
+    const data = await api(`/api/videos?q=&page=${relPage}&cat=${encodeURIComponent(relCatId)}&allow_18=${allow18}`);
+    if (mySeq !== relReqSeq || !CUR_VID || CUR_VID.id !== targetVidId) {
+      relLoading = false;
+      spinner.classList.add("hidden");
+      return;
+    }
+
+    const list = Array.isArray(data.latest) ? data.latest : [];
+    const more = list.length >= 16;
+
+    if (reset) {
+      const cacheKey = `${relCatId}:${allow18}`;
+      RELATED_CAT_CACHE[cacheKey] = { items: list, hasMore: more, ts: Date.now() };
+      grid.innerHTML = "";
+    }
+
+    _appendRelatedItems(list);
+    relHasMore = more;
+
+    if (reset && grid.children.length === 0) {
+      sec.classList.add("hidden");
+    }
+  } catch {
+    if (reset && mySeq === relReqSeq) {
+      grid.innerHTML = "";
+      sec.classList.add("hidden");
+    }
+  }
+
+  relLoading = false;
+  spinner.classList.add("hidden");
+}
+
+function setupDetailRelatedScroll() {
+  const sentinel = document.getElementById("detailRelatedSentinel");
+  if (!sentinel) return;
+  const obs = new IntersectionObserver((entries) => {
+    if (
+      entries[0].isIntersecting &&
+      relHasMore &&
+      !relLoading &&
+      !document.getElementById("detailView").classList.contains("hidden")
+    ) {
+      loadDetailRelated(false);
+    }
+  }, { rootMargin: "250px" });
+  obs.observe(sentinel);
+}
+
+function openRelatedCategoryInHome() {
+  if (!relCatId) return;
+  if (relIs18) age18Confirmed = true;
+  selectCategory(relCatId);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
 function startAutoScroll() {
   clearInterval(trendScrollInt);
   const el = document.getElementById("trendingList");
@@ -1663,9 +1830,11 @@ async function openVideo(id) {
   hideSearchSuggest();
   CUR_SEASON = 0;
   CUR_SERIES_FILTER = "all";
+  relCurrentVidId = "";
   try {
     const vid = await api(`/api/video/${id}`);
     CUR_VID = vid;
+    VIDEO_DETAIL_CACHE[vid.id] = vid;
     recordHistory({
       id: vid.id,
       serial_num: vid.serial_num || 0,
@@ -1679,7 +1848,7 @@ async function openVideo(id) {
       parts_count: (vid.parts || []).length,
       views: vid.views || 0
     }, { unlocked: Boolean(vid.all_unlocked || (vid.parts || []).some(p => p.unlocked)) });
-    history.pushState({ view: "detail" }, "");
+    history.pushState({ view: "detail", vidId: vid.id }, "");
     _renderDetailUI();
     window.scrollTo({ top: 0, behavior: "instant" });
   } catch (e) { showToast(e.message, "error"); }
@@ -1919,6 +2088,10 @@ function _renderDetailUI() {
   }
 
   _renderSeasonAndPartsUI();
+
+  if (relCurrentVidId !== CUR_VID.id) {
+    loadDetailRelated(true);
+  }
 }
 
 function renderParts(start, end) {
@@ -2007,6 +2180,7 @@ async function unlockAllParts() {
       updateUserUI();
     }
     CUR_VID = await api(`/api/video/${CUR_VID.id}`);
+    VIDEO_DETAIL_CACHE[CUR_VID.id] = CUR_VID;
     recordHistory({
       id: CUR_VID.id,
       serial_num: CUR_VID.serial_num || 0,
@@ -2074,6 +2248,7 @@ async function handleAdSuccess(adType) {
       });
       _closeUnlockUI();
       CUR_VID = await api(`/api/video/${CUR_VID.id}`);
+      VIDEO_DETAIL_CACHE[CUR_VID.id] = CUR_VID;
       if (res.all_unlocked) {
         recordHistory({
           id: CUR_VID.id,
