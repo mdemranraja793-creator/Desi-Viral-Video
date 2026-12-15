@@ -1,45 +1,148 @@
 <!DOCTYPE html>
-<html lang="bn" class="dark">
+<html lang="bn" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>VideoVault</title>
+  <script>
+    (function() {
+      try {
+        var t = localStorage.getItem("vv_theme") || "light";
+        if (t !== "dark" && t !== "light") t = "light";
+        document.documentElement.setAttribute("data-theme", t);
+        if (t === "dark") document.documentElement.classList.add("dark");
+        else document.documentElement.classList.remove("dark");
+      } catch (e) {}
+    })();
+  </script>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
   <style>
-    body {
-      background: radial-gradient(circle at 50% 0%, #111936 0%, #07090f 45%, #040509 100%);
-      background-attachment: fixed;
-      color: #f8fafc;
+    :root {
+      --bg-main: #f1f5f9;
+      --bg-glow: radial-gradient(circle at 50% 0%, #e0f2fe 0%, #f1f5f9 48%, #f8fafc 100%);
+      --text-main: #0f172a;
+      --card-bg: #ffffff;
+      --card-border: rgba(15, 23, 42, 0.09);
+      --card-shadow: 0 8px 22px -10px rgba(15, 23, 42, 0.14);
+      --glass-bg: rgba(255, 255, 255, 0.94);
+      --chrome-bg: rgba(255, 255, 255, 0.90);
+      --border-col: rgba(15, 23, 42, 0.10);
+      --chat-bg: #f8fafc;
+      --vip-bg: linear-gradient(135deg, #ffffff 0%, #f8fafc 62%, #fef3c7 100%);
+      --vip-border: rgba(217, 119, 6, 0.30);
+      --shim-a: #e2e8f0;
+      --shim-b: #f8fafc;
+    }
+
+    html[data-theme="dark"] {
+      --bg-main: #07090f;
+      --bg-glow: radial-gradient(circle at 50% 0%, #111936 0%, #07090f 45%, #040509 100%);
+      --text-main: #f8fafc;
+      --card-bg: rgba(16, 20, 34, 0.95);
+      --card-border: rgba(255, 255, 255, 0.09);
+      --card-shadow: 0 10px 26px -12px rgba(0, 0, 0, 0.78);
+      --glass-bg: rgba(15, 19, 31, 0.92);
+      --chrome-bg: rgba(13, 17, 29, 0.88);
+      --border-col: rgba(255, 255, 255, 0.09);
+      --chat-bg: rgba(7, 9, 15, 0.97);
+      --vip-bg: linear-gradient(135deg, rgba(24,30,52,0.96) 0%, rgba(12,15,26,0.98) 60%, rgba(45,30,15,0.4) 100%);
+      --vip-border: rgba(251, 191, 36, 0.24);
+      --shim-a: #121624;
+      --shim-b: #1d2438;
+    }
+
+    html, body {
+      background-color: var(--bg-main);
+      color: var(--text-main);
       font-family: 'Hind Siliguri', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior-y: contain;
     }
-    .glass { background: rgba(15, 19, 31, 0.78); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border: 1px solid rgba(255,255,255,0.08); }
+
+    /* Fixed GPU background layer (replaces heavy background-attachment: fixed) */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background: var(--bg-glow);
+      transform: translateZ(0);
+    }
+
+    .glass {
+      background: var(--glass-bg);
+      border: 1px solid var(--border-col);
+    }
+
+    .chrome-glass {
+      background: var(--chrome-bg);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-color: var(--border-col);
+    }
+
+    .card-pill {
+      background: rgba(9, 13, 24, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #f8fafc;
+    }
+
     .cine-card {
-      position: relative; border-radius: 20px; overflow: hidden; background: rgba(16, 20, 34, 0.92);
-      border: 1px solid rgba(255,255,255,0.09); box-shadow: 0 14px 35px -12px rgba(0,0,0,0.85);
+      position: relative;
+      border-radius: 20px;
+      overflow: hidden;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      box-shadow: var(--card-shadow);
+      content-visibility: auto;
+      contain-intrinsic-size: auto 295px;
+      contain: layout style paint;
+      touch-action: pan-y;
     }
+
+    .cine-card img {
+      transform: translateZ(0);
+    }
+
     .vip-card-bg {
-      background: linear-gradient(135deg, rgba(24,30,52,0.95) 0%, rgba(12,15,26,0.98) 60%, rgba(45,30,15,0.4) 100%);
-      border: 1px solid rgba(251, 191, 36, 0.22);
-      box-shadow: 0 16px 40px -15px rgba(0,0,0,0.9), inset 0 1px 0 rgba(255,255,255,0.1);
+      background: var(--vip-bg);
+      border: 1px solid var(--vip-border);
+      box-shadow: var(--card-shadow);
     }
-    .shimmer { background: linear-gradient(90deg, #121624 25%, #1d2438 50%, #121624 75%); background-size: 200% 100%; animation: shim 1.4s infinite; }
+
+    .chat-shell {
+      background: var(--chat-bg);
+    }
+
+    .shimmer {
+      background: linear-gradient(90deg, var(--shim-a) 25%, var(--shim-b) 50%, var(--shim-a) 75%);
+      background-size: 200% 100%;
+      animation: shim 1.4s infinite;
+    }
     @keyframes shim { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
     .no-scrollbar::-webkit-scrollbar { display: none; }
-    .nav-item { position: relative; transition: all 0.2s ease; }
-    .nav-active { color: #22d3ee; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    .nav-item { position: relative; transition: color 0.18s ease; }
+    .nav-active { color: #0284c7; }
+    html[data-theme="dark"] .nav-active { color: #22d3ee; }
     .nav-active::after {
       content: ""; position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
       width: 18px; height: 3px; border-radius: 99px;
       background: linear-gradient(90deg, #22d3ee, #a855f7);
-      box-shadow: 0 0 10px rgba(34, 211, 238, 0.8);
     }
-    #toastBox, #liveActivityPill { transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease; }
 
-    /* RGB Animated Active Category Chip */
+    #toastBox, #liveActivityPill {
+      transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease;
+      will-change: transform, opacity;
+    }
+
     @keyframes rgbFlow {
       0% { background-position: 0% 50%; }
       50% { background-position: 100% 50%; }
@@ -50,18 +153,91 @@
       flex: 1 1 auto;
       padding: 1.5px;
       border-radius: 13px;
-      background: linear-gradient(90deg, #ff2a5f, #ff9800, #ffea00, #00e676, #00e5ff, #3b82f6, #d946ef, #ff2a5f);
-      background-size: 300% 300%;
-      animation: rgbFlow 2.4s linear infinite;
-      box-shadow: 0 4px 16px -4px rgba(34, 211, 238, 0.45), 0 0 12px -4px rgba(236, 72, 153, 0.4);
+      background: linear-gradient(90deg, #ff2a5f, #ff9800, #00e676, #00e5ff, #3b82f6, #d946ef, #ff2a5f);
+      background-size: 260% 260%;
+      animation: rgbFlow 3s linear infinite;
+    }
+
+    /* Light Mode Smart High-Contrast Overrides (applies automatically to static & plugin HTML) */
+    html[data-theme="light"] #appTitle {
+      background: linear-gradient(90deg, #0f172a, #0284c7, #7c3aed);
+      -webkit-background-clip: text;
+      color: transparent;
+    }
+    html[data-theme="light"] #maintenanceScreen {
+      background-color: #f8fafc;
+    }
+    html[data-theme="light"] .text-white:not([class*="from-"]):not([class*="bg-rose-"]):not([class*="bg-pink-"]):not([class*="bg-purple-"]):not([class*="bg-emerald-"]):not(.card-pill):not(.keep-white) {
+      color: #0f172a;
+    }
+    html[data-theme="light"] .text-gray-100 { color: #1e293b; }
+    html[data-theme="light"] .text-gray-200 { color: #334155; }
+    html[data-theme="light"] .text-gray-300 { color: #475569; }
+    html[data-theme="light"] .text-gray-400 { color: #64748b; }
+
+    html[data-theme="light"] .text-cyan-100 { color: #0c4a6e; }
+    html[data-theme="light"] .text-cyan-200 { color: #075985; }
+    html[data-theme="light"] .text-cyan-300:not(.card-pill) { color: #0284c7; }
+    html[data-theme="light"] .text-cyan-400 { color: #0369a1; }
+    html[data-theme="light"] .text-amber-100 { color: #78350f; }
+    html[data-theme="light"] .text-amber-200 { color: #92400e; }
+    html[data-theme="light"] .text-amber-300:not(.card-pill) { color: #b45309; }
+    html[data-theme="light"] .text-amber-400 { color: #d97706; }
+    html[data-theme="light"] .text-purple-200 { color: #581c87; }
+    html[data-theme="light"] .text-purple-300 { color: #7e22ce; }
+    html[data-theme="light"] .text-pink-200 { color: #831843; }
+    html[data-theme="light"] .text-pink-300 { color: #be185d; }
+    html[data-theme="light"] .text-pink-400 { color: #db2777; }
+    html[data-theme="light"] .text-emerald-200 { color: #064e3b; }
+    html[data-theme="light"] .text-emerald-300 { color: #047857; }
+    html[data-theme="light"] .text-rose-200 { color: #881337; }
+    html[data-theme="light"] .text-rose-300 { color: #be123c; }
+
+    /* Category chip dark-readable text on Light Mode */
+    html[data-theme="light"] .text-red-100 { color: #991b1b; }
+    html[data-theme="light"] .text-sky-100 { color: #075985; }
+    html[data-theme="light"] .text-emerald-100 { color: #065f46; }
+    html[data-theme="light"] .text-yellow-100 { color: #854d0e; }
+    html[data-theme="light"] .text-pink-100 { color: #9d174d; }
+    html[data-theme="light"] .text-rose-100 { color: #9f1239; }
+
+    html[data-theme="light"] .bg-black\/30,
+    html[data-theme="light"] .bg-black\/35,
+    html[data-theme="light"] .bg-black\/40,
+    html[data-theme="light"] .bg-black\/50 {
+      background-color: rgba(15, 23, 42, 0.055);
+    }
+    html[data-theme="light"] .bg-black\/60:not(.card-pill) {
+      background-color: rgba(15, 23, 42, 0.07);
+    }
+    html[data-theme="light"] .bg-white\/5,
+    html[data-theme="light"] .bg-white\/10 {
+      background-color: rgba(15, 23, 42, 0.06);
+    }
+    html[data-theme="light"] .border-white\/5,
+    html[data-theme="light"] .border-white\/10,
+    html[data-theme="light"] .border-white\/15,
+    html[data-theme="light"] .border-white\/20 {
+      border-color: rgba(15, 23, 42, 0.12);
+    }
+    html[data-theme="light"] input,
+    html[data-theme="light"] textarea {
+      color: #0f172a;
+    }
+    html[data-theme="light"] input::placeholder,
+    html[data-theme="light"] textarea::placeholder {
+      color: #64748b;
+    }
+    html[data-theme="light"] .abm-chat-cards .text-white {
+      color: #0f172a;
     }
   </style>
 </head>
 <body class="pb-24 select-none">
 
-  <!-- Smart Glass Toast Notification -->
+  <!-- Smart Toast Notification -->
   <div id="toastBox" class="pointer-events-none fixed top-16 inset-x-4 z-[95] flex justify-center opacity-0 -translate-y-4">
-    <div id="toastInner" class="glass px-4 py-2.5 rounded-2xl shadow-2xl border border-cyan-400/30 flex items-center gap-2.5 max-w-sm">
+    <div id="toastInner" class="glass px-4 py-2.5 rounded-2xl shadow-xl border border-cyan-400/30 flex items-center gap-2.5 max-w-sm">
       <span id="toastIcon" class="text-base">✨</span>
       <span id="toastMsg" class="text-xs font-semibold text-white leading-snug"></span>
     </div>
@@ -69,23 +245,23 @@
 
   <!-- Floating Live Activity & Winner Pill -->
   <div id="liveActivityPill" class="pointer-events-none fixed bottom-[72px] left-3 z-30 opacity-0 translate-y-3">
-    <div class="glass px-3.5 py-1.5 rounded-full border border-amber-400/30 shadow-xl flex items-center gap-2 max-w-[88vw]">
-      <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0"></span>
+    <div class="glass px-3.5 py-1.5 rounded-full border border-amber-400/30 shadow-lg flex items-center gap-2 max-w-[88vw]">
+      <span id="liveActDot" class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
       <span id="liveActivityText" class="text-[11px] font-semibold text-amber-100 truncate"></span>
     </div>
   </div>
 
   <!-- Maintenance Screen Overlay -->
   <div id="maintenanceScreen" class="hidden fixed inset-0 z-[100] bg-[#07090f] flex flex-col items-center justify-center p-6 text-center space-y-4">
-    <div class="w-16 h-16 rounded-2xl bg-amber-500/20 border border-amber-400/30 flex items-center justify-center text-3xl animate-bounce">🚧</div>
+    <div class="w-16 h-16 rounded-2xl bg-amber-500/20 border border-amber-400/30 flex items-center justify-center text-3xl">🚧</div>
     <h2 class="text-xl font-extrabold text-amber-400">সার্ভার আপডেট চলছে</h2>
     <p id="maintenanceMsg" class="text-sm text-gray-300 max-w-xs leading-relaxed"></p>
   </div>
 
   <!-- Top Header -->
-  <header class="sticky top-0 z-40 glass px-4 py-2.5 flex items-center justify-between border-b border-white/5">
+  <header class="sticky top-0 z-40 chrome-glass px-4 py-2.5 flex items-center justify-between border-b">
     <div class="flex items-center gap-2.5">
-      <span class="w-8 h-8 rounded-xl bg-gradient-to-tr from-pink-500 via-purple-500 to-cyan-400 flex items-center justify-center font-extrabold text-white shadow-lg shadow-cyan-500/25">▶</span>
+      <span class="w-8 h-8 rounded-xl bg-gradient-to-tr from-pink-500 via-purple-500 to-cyan-400 flex items-center justify-center font-extrabold text-white keep-white shadow-md shadow-cyan-500/20">▶</span>
       <h1 id="appTitle" class="font-bold text-lg tracking-wide bg-gradient-to-r from-white via-cyan-100 to-cyan-400 bg-clip-text text-transparent">VideoVault</h1>
     </div>
     <div class="flex items-center gap-1.5">
@@ -114,13 +290,13 @@
   <div id="searchWrap" class="px-4 mt-3 relative z-30">
     <div class="relative flex items-center">
       <input id="searchInput" oninput="onSearchInput()" onfocus="if(this.value.trim())onSearchInput()" onkeydown="if(event.key==='Enter'){hideSearchSuggest();loadVideos(true);this.blur();}" type="text" placeholder="🔍 ১-২ অক্ষর লিখে মুভি, সিরিজ বা #নম্বর খুঁজুন..."
-        class="w-full pl-4 pr-10 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-sm placeholder:text-gray-400 focus:outline-none focus:border-cyan-400/60 focus:bg-white/[0.07] transition" />
+        class="w-full pl-4 pr-10 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-sm placeholder:text-gray-400 focus:outline-none focus:border-cyan-400/60 transition" />
       <button id="clearSearchBtn" onclick="clearSearchInput()" class="hidden absolute right-2.5 w-6 h-6 rounded-full bg-white/10 text-gray-300 text-xs font-bold flex items-center justify-center active:scale-90">✕</button>
     </div>
     <div id="searchSuggestBox" class="hidden absolute left-4 right-4 top-full mt-1.5 glass rounded-2xl border border-cyan-400/30 shadow-2xl max-h-80 overflow-y-auto divide-y divide-white/5 z-50"></div>
   </div>
 
-  <!-- Colorful Bento Category Chips (Full-Width, Edge-to-Edge, No Outer Box) -->
+  <!-- Colorful Bento Category Chips -->
   <div id="categoryWrap" class="px-4 mt-2.5">
     <div id="categoryBar" class="flex flex-wrap items-stretch gap-1.5"></div>
   </div>
@@ -132,7 +308,7 @@
     <section id="mysteryHomeCard" class="hidden">
       <button onclick="openMysteryModal()" class="w-full p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/20 via-pink-500/20 to-purple-500/20 border border-amber-400/35 flex items-center justify-between active:scale-[0.98] transition">
         <div class="flex items-center gap-3 text-left">
-          <span class="text-2xl animate-bounce">🎁</span>
+          <span class="text-2xl">🎁</span>
           <div>
             <div class="text-xs font-extrabold text-amber-300">মিস্ট্রি গিফট বক্স রেডি!</div>
             <div class="text-[11px] text-gray-300">৩টি বক্স থেকে ১টি বেছে জিতে নিন ৫ থেকে ২৫ কয়েন</div>
@@ -216,7 +392,7 @@
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-3">
           <div class="relative">
-            <img id="profAvatarImg" class="hidden w-14 h-14 rounded-2xl object-cover border-2 border-cyan-400/50 shadow-lg" />
+            <img id="profAvatarImg" decoding="async" class="hidden w-14 h-14 rounded-2xl object-cover border-2 border-cyan-400/50 shadow-lg" />
             <div id="profAvatarFallback" class="w-14 h-14 rounded-2xl bg-gradient-to-tr from-cyan-400 to-purple-500 flex items-center justify-center text-2xl font-bold text-black shadow-lg">👤</div>
           </div>
           <div>
@@ -225,6 +401,15 @@
           </div>
         </div>
         <button onclick="openSupportModal()" class="px-3 py-2 rounded-xl bg-cyan-500/20 border border-cyan-400/30 text-xs font-bold text-cyan-300 active:scale-95 transition">💬 Support</button>
+      </div>
+
+      <!-- Theme Switcher (Default White Mode + Optional Dark Mode) -->
+      <div class="p-2.5 rounded-2xl bg-black/30 border border-white/10 flex items-center justify-between gap-2">
+        <span class="text-xs font-bold pl-1">🎨 অ্যাপ থিম</span>
+        <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/10 border border-white/10">
+          <button type="button" onclick="setAppTheme('light')" id="themeBtnLight" class="px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition">☀️ White</button>
+          <button type="button" onclick="setAppTheme('dark')" id="themeBtnDark" class="px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition">🌙 Dark</button>
+        </div>
       </div>
 
       <div class="grid grid-cols-2 gap-3 text-center">
@@ -280,13 +465,13 @@
   <!-- VIDEO DETAIL & PARTS VIEW -->
   <main id="detailView" class="hidden px-4 space-y-4">
     <div class="relative -mx-4">
-      <img id="detThumb" class="w-full aspect-video object-cover bg-[#0b1020]" />
+      <img id="detThumb" decoding="async" fetchpriority="high" class="w-full aspect-video object-cover bg-[#0b1020]" />
 
       <div class="absolute top-3 inset-x-3 flex items-center justify-between">
-        <button onclick="goBackOneStep()" class="px-3.5 py-1.5 rounded-full glass text-xs font-bold text-white active:scale-95 transition">← ফিরে যান</button>
+        <button onclick="goBackOneStep()" class="px-3.5 py-1.5 rounded-full card-pill text-xs font-bold active:scale-95 transition">← ফিরে যান</button>
         <div class="flex items-center gap-2">
-          <button id="detReloadThumbBtn" onclick="reloadCurrentThumb(event)" class="hidden px-3 py-1.5 rounded-full glass text-xs font-bold border border-cyan-400/40">🔄</button>
-          <button id="detSaveBtn" onclick="toggleSaveCurrent()" class="px-3 py-1.5 rounded-full glass text-xs font-bold">🤍 Save</button>
+          <button id="detReloadThumbBtn" onclick="reloadCurrentThumb(event)" class="hidden px-3 py-1.5 rounded-full card-pill text-xs font-bold border border-cyan-400/40">🔄</button>
+          <button id="detSaveBtn" onclick="toggleSaveCurrent()" class="px-3 py-1.5 rounded-full card-pill text-xs font-bold">🤍 Save</button>
           <button onclick="shareViralVideo()" class="px-3.5 py-1.5 rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400 text-black text-xs font-bold shadow-lg active:scale-95 transition">🚀 শেয়ার</button>
         </div>
       </div>
@@ -332,7 +517,7 @@
   </main>
 
   <!-- UNIVERSAL PLUGIN MODAL -->
-  <div id="pluginModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+  <div id="pluginModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-3.5 max-h-[85vh] overflow-y-auto">
       <div class="flex justify-between items-center border-b border-white/10 pb-2">
         <h3 id="pluginModalTitle" class="font-bold text-base text-cyan-300"></h3>
@@ -343,7 +528,7 @@
   </div>
 
   <!-- 18+ BENGALI AGE WARNING POPUP MODAL -->
-  <div id="age18Modal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+  <div id="age18Modal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-4 text-center border border-rose-500/40 shadow-2xl">
       <div class="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-tr from-rose-500/30 to-pink-500/20 border border-rose-400/50 flex items-center justify-center text-3xl">🔞</div>
       <h3 class="font-extrabold text-lg text-rose-300">১৮+ বয়স যাচাইকরণ</h3>
@@ -358,15 +543,15 @@
   </div>
 
   <!-- LIVE CHAT MODAL -->
-  <div id="chatModal" class="hidden fixed inset-0 z-50 bg-[#07090f]/95 backdrop-blur-md flex flex-col">
+  <div id="chatModal" class="hidden fixed inset-0 z-50 chat-shell flex flex-col">
     <div class="glass px-4 py-3 flex items-center justify-between border-b border-white/10">
       <div class="flex items-center gap-2.5">
-        <img id="chatAiHeaderAvatar" class="hidden w-9 h-9 rounded-full object-cover border border-pink-400/60 shadow" />
-        <span id="chatAiHeaderFallback" class="w-3 h-3 rounded-full bg-emerald-400 animate-pulse"></span>
+        <img id="chatAiHeaderAvatar" decoding="async" class="hidden w-9 h-9 rounded-full object-cover border border-pink-400/60 shadow" />
+        <span id="chatAiHeaderFallback" class="w-3 h-3 rounded-full bg-emerald-400"></span>
         <div>
           <h3 class="font-bold text-sm text-cyan-300 leading-tight">💬 লাইভ চ্যাট বক্স</h3>
           <div id="chatAiHeaderStatus" class="hidden text-[10px] text-pink-300 font-semibold flex items-center gap-1">
-            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
             <span><b id="chatAiHeaderName">তানহা</b> অনলাইন আছে</span>
           </div>
         </div>
@@ -404,7 +589,7 @@
   </div>
 
   <!-- UNLOCK MODAL -->
-  <div id="unlockModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+  <div id="unlockModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-3.5 text-center">
       <h3 class="font-bold text-base">🔓 আনলক করুন</h3>
       <p id="unlockPartName" class="text-xs text-cyan-400 font-semibold"></p>
@@ -427,7 +612,7 @@
   </div>
 
   <!-- VIDEO REQUEST MODAL -->
-  <div id="requestModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+  <div id="requestModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-3.5">
       <div class="flex justify-between items-center">
         <h3 class="font-bold text-base text-purple-300">📩 মুভি / ভিডিও রিকোয়েস্ট করুন</h3>
@@ -440,7 +625,7 @@
   </div>
 
   <!-- SUPPORT MODAL -->
-  <div id="supportModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+  <div id="supportModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-3.5">
       <div class="flex justify-between items-center">
         <h3 class="font-bold text-base text-cyan-300">💬 অ্যাডমিন সাপোর্ট</h3>
@@ -456,7 +641,7 @@
   </div>
 
   <!-- MYSTERY BOX MODAL -->
-  <div id="mysteryModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+  <div id="mysteryModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass w-full max-w-sm rounded-3xl p-5 space-y-4 text-center border border-amber-400/30">
       <div class="flex justify-between items-center">
         <h3 class="font-bold text-base text-amber-300">🎁 লাকি মিস্ট্রি বক্স!</h3>
@@ -465,15 +650,15 @@
       <p id="mysteryModalSub" class="text-xs text-gray-300 leading-relaxed">নিচের ৩টি বক্সের যেকোনো ১টি বেছে নিন এবং জিতে নিন <b class="text-amber-300">৫ থেকে ২৫ কয়েন</b>!</p>
       <div id="mysteryBoxesGrid" class="grid grid-cols-3 gap-2.5 pt-1">
         <button onclick="pickMysteryBox(0)" id="mysBox0" class="p-3.5 rounded-2xl bg-gradient-to-b from-amber-500/20 to-pink-500/15 border border-amber-400/40 flex flex-col items-center justify-center gap-1.5 active:scale-95 transition">
-          <span class="text-3xl animate-bounce">🎁</span>
+          <span class="text-3xl">🎁</span>
           <span class="text-[11px] font-bold text-amber-200">বক্স ১</span>
         </button>
         <button onclick="pickMysteryBox(1)" id="mysBox1" class="p-3.5 rounded-2xl bg-gradient-to-b from-purple-500/20 to-cyan-500/15 border border-purple-400/40 flex flex-col items-center justify-center gap-1.5 active:scale-95 transition">
-          <span class="text-3xl animate-bounce" style="animation-delay:0.15s">🎁</span>
+          <span class="text-3xl">🎁</span>
           <span class="text-[11px] font-bold text-purple-200">বক্স ২</span>
         </button>
         <button onclick="pickMysteryBox(2)" id="mysBox2" class="p-3.5 rounded-2xl bg-gradient-to-b from-pink-500/20 to-amber-500/15 border border-pink-400/40 flex flex-col items-center justify-center gap-1.5 active:scale-95 transition">
-          <span class="text-3xl animate-bounce" style="animation-delay:0.3s">🎁</span>
+          <span class="text-3xl">🎁</span>
           <span class="text-[11px] font-bold text-pink-200">বক্স ৩</span>
         </button>
       </div>
@@ -483,7 +668,7 @@
   </div>
 
   <!-- Bottom Navigation Bar -->
-  <nav class="fixed bottom-0 inset-x-0 z-40 glass border-t border-white/10 px-2 py-1.5 flex justify-around items-center">
+  <nav class="fixed bottom-0 inset-x-0 z-40 chrome-glass border-t px-2 py-1.5 flex justify-around items-center">
     <button onclick="switchTab('home', true, true)" id="nav-home" class="nav-item nav-active flex flex-col items-center px-3 py-1.5 text-[11px] font-bold">
       <span class="text-lg leading-none mb-0.5">🏠</span><span>Home</span>
     </button>
@@ -516,6 +701,41 @@ let VIDEO_DETAIL_CACHE = {}, RELATED_CAT_CACHE = {};
 let relPage = 1, relHasMore = false, relLoading = false, relReqSeq = 0;
 let relCatId = "all", relIs18 = false, relRenderedIds = new Set(), relCurrentVidId = "";
 
+// ---------------- THEME ENGINE (DEFAULT WHITE + OPTIONAL DARK, 0ms LAG) ----------------
+function applyTheme(mode, save=false) {
+  const m = (mode === "dark") ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", m);
+  if (m === "dark") document.documentElement.classList.add("dark");
+  else document.documentElement.classList.remove("dark");
+  if (save) {
+    try { localStorage.setItem("vv_theme", m); } catch {}
+  }
+
+  const bl = document.getElementById("themeBtnLight");
+  const bd = document.getElementById("themeBtnDark");
+  if (bl && bd) {
+    bl.className = m === "light"
+      ? "px-3 py-1.5 rounded-lg text-[11px] font-extrabold bg-gradient-to-r from-amber-400 to-orange-400 text-black shadow transition"
+      : "px-3 py-1.5 rounded-lg text-[11px] font-bold text-gray-300 transition";
+    bd.className = m === "dark"
+      ? "px-3 py-1.5 rounded-lg text-[11px] font-extrabold bg-gradient-to-r from-cyan-400 to-blue-500 text-black shadow transition"
+      : "px-3 py-1.5 rounded-lg text-[11px] font-bold text-gray-400 transition";
+  }
+
+  try {
+    if (typeof tg.setHeaderColor === "function") tg.setHeaderColor(m === "dark" ? "#07090f" : "#f1f5f9");
+    if (typeof tg.setBackgroundColor === "function") tg.setBackgroundColor(m === "dark" ? "#07090f" : "#f1f5f9");
+  } catch {}
+}
+
+function setAppTheme(mode) {
+  applyTheme(mode, true);
+  if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+  showToast(mode === "dark" ? "🌙 Dark Mode চালু হয়েছে" : "☀️ White Mode চালু হয়েছে", "info");
+}
+
+applyTheme(document.documentElement.getAttribute("data-theme") || "light", false);
+
 const FALLBACK_THUMB = "data:image/svg+xml;utf8," + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e1b4b"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><circle cx="320" cy="165" r="36" fill="rgba(34,211,238,0.18)" stroke="#22d3ee" stroke-width="2"/><polygon points="310,149 340,165 310,181" fill="#22d3ee"/><text x="320" y="232" font-family="sans-serif" font-size="16" font-weight="bold" fill="#94a3b8" text-anchor="middle">Poster Loading / Unavailable</text></svg>'
 );
@@ -530,7 +750,7 @@ function showToast(msg, type="info") {
   const icon = document.getElementById("toastIcon");
   document.getElementById("toastMsg").innerText = msg;
 
-  inner.className = "glass px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2.5 max-w-sm border ";
+  inner.className = "glass px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2.5 max-w-sm border ";
   if (type === "success") { inner.className += "border-emerald-400/40"; icon.innerText = "✅"; }
   else if (type === "error") { inner.className += "border-rose-400/40"; icon.innerText = "⚠️"; }
   else { inner.className += "border-cyan-400/40"; icon.innerText = "✨"; }
@@ -544,7 +764,6 @@ function showToast(msg, type="info") {
   }, 3200);
 }
 
-// Auto-Resize Borderless Ad Renderer
 window.addEventListener("message", (ev) => {
   if (!ev.data || !ev.data.vvAdId) return;
   const ifr = document.getElementById(ev.data.vvAdId);
@@ -559,11 +778,10 @@ window.addEventListener("message", (ev) => {
 function buildCleanAdHTML(adCode) {
   if (!adCode || !adCode.trim()) return "";
   const slotId = "vvad_" + (++AD_SLOT_SEQ);
-  const doc = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;background:transparent;width:100%;height:auto;}#ad-root{width:100%;display:block;text-align:center;}#ad-root>*{margin-left:auto !important;margin-right:auto !important;}img,iframe,ins,div{max-width:100% !important;box-sizing:border-box;}</style></head><body><div id="ad-root">${adCode}</div><script>(function(){var id="${slotId}";var lastH=-1;function sendH(){var r=document.getElementById("ad-root");var h=Math.ceil(r?Math.max(r.scrollHeight,r.offsetHeight,r.getBoundingClientRect().height):0);if(h>5&&h!==lastH){lastH=h;try{window.parent.postMessage({vvAdId:id,height:h},"*");}catch(e){}}}window.addEventListener("load",sendH);if(window.ResizeObserver&&document.getElementById("ad-root")){new ResizeObserver(sendH).observe(document.getElementById("ad-root"));}setInterval(sendH,400);setTimeout(sendH,150);setTimeout(sendH,800);})();<\/script></body></html>`;
-  return `<div class="w-full my-1"><iframe id="${slotId}" class="w-full border-0 block bg-transparent" style="height:2px;opacity:0;transition:opacity 0.2s;" scrolling="no" sandbox="allow-scripts allow-popups allow-forms allow-same-origin allow-top-navigation-by-user-activation" srcdoc="${doc.replace(/"/g, '&quot;')}"></iframe></div>`;
+  const doc = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;background:transparent;width:100%;height:auto;}#ad-root{width:100%;display:block;text-align:center;}#ad-root>*{margin-left:auto !important;margin-right:auto !important;}img,iframe,ins,div{max-width:100% !important;box-sizing:border-box;}</style></head><body><div id="ad-root">${adCode}</div><script>(function(){var id="${slotId}";var lastH=-1;function sendH(){var r=document.getElementById("ad-root");var h=Math.ceil(r?Math.max(r.scrollHeight,r.offsetHeight,r.getBoundingClientRect().height):0);if(h>5&&h!==lastH){lastH=h;try{window.parent.postMessage({vvAdId:id,height:h},"*");}catch(e){}}}window.addEventListener("load",sendH);if(window.ResizeObserver&&document.getElementById("ad-root")){new ResizeObserver(sendH).observe(document.getElementById("ad-root"));}var iv=setInterval(sendH,450);setTimeout(function(){clearInterval(iv);},3600);setTimeout(sendH,150);setTimeout(sendH,800);})();<\/script></body></html>`;
+  return `<div class="w-full my-1"><iframe id="${slotId}" class="w-full border-0 block bg-transparent" style="height:2px;opacity:0;transition:opacity 0.2s;" loading="lazy" scrolling="no" sandbox="allow-scripts allow-popups allow-forms allow-same-origin allow-top-navigation-by-user-activation" srcdoc="${doc.replace(/"/g, '&quot;')}"></iframe></div>`;
 }
 
-// 1-Step Mobile & Telegram Back Button Navigation
 history.replaceState({ view: "home" }, "");
 tg.BackButton.onClick(() => goBackOneStep());
 
@@ -744,7 +962,6 @@ function reloadCurrentThumb(e) {
   if (CUR_VID) reloadVideoThumb(CUR_VID.id, e);
 }
 
-// Safe JSON API helper (prevents "Unexpected token '<', <!DOCTYPE" crashes)
 async function api(url, method="GET", body=null) {
   const opts = { method, headers: { "Content-Type": "application/json", "x-init-data": initData } };
   if (body) opts.body = JSON.stringify(body);
@@ -772,7 +989,6 @@ async function api(url, method="GET", body=null) {
   return data;
 }
 
-// Universal Plugin Bridge for Future Plugins
 window.VVPlugin = {
   api,
   showToast,
@@ -824,37 +1040,36 @@ function renderPluginWidgets(plugins) {
   }
 }
 
-// Colorful Bento Neon Category Chips (Edge-to-Edge, No Outer Box, RGB Active Ring)
 const CAT_PALETTES = [
-  { // Red (লাল)
+  {
     active: "bg-gradient-to-r from-rose-500 via-red-500 to-orange-500 text-white",
-    inactive: "bg-gradient-to-r from-red-500/20 to-rose-600/15 text-red-100 border border-red-400/45 shadow-[0_2px_10px_-3px_rgba(239,68,68,0.35)]",
-    dot: "bg-red-400 shadow-[0_0_8px_#f87171]"
+    inactive: "bg-gradient-to-r from-red-500/15 to-rose-600/10 text-red-100 border border-red-400/45",
+    dot: "bg-red-400"
   },
-  { // Blue (নীল)
+  {
     active: "bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-400 text-white",
-    inactive: "bg-gradient-to-r from-blue-500/20 to-cyan-500/15 text-sky-100 border border-blue-400/45 shadow-[0_2px_10px_-3px_rgba(59,130,246,0.35)]",
-    dot: "bg-sky-400 shadow-[0_0_8px_#38bdf8]"
+    inactive: "bg-gradient-to-r from-blue-500/15 to-cyan-500/10 text-sky-100 border border-blue-400/45",
+    dot: "bg-sky-400"
   },
-  { // Green (সবুজ)
+  {
     active: "bg-gradient-to-r from-emerald-400 via-green-500 to-teal-400 text-slate-950",
-    inactive: "bg-gradient-to-r from-emerald-500/20 to-green-500/15 text-emerald-100 border border-emerald-400/45 shadow-[0_2px_10px_-3px_rgba(16,185,129,0.35)]",
-    dot: "bg-emerald-400 shadow-[0_0_8px_#34d399]"
+    inactive: "bg-gradient-to-r from-emerald-500/15 to-green-500/10 text-emerald-100 border border-emerald-400/45",
+    dot: "bg-emerald-400"
   },
-  { // Yellow / Gold (হলুদ)
+  {
     active: "bg-gradient-to-r from-yellow-300 via-amber-400 to-orange-400 text-slate-950",
-    inactive: "bg-gradient-to-r from-yellow-400/20 to-amber-500/15 text-yellow-100 border border-yellow-400/45 shadow-[0_2px_10px_-3px_rgba(250,204,21,0.35)]",
-    dot: "bg-yellow-300 shadow-[0_0_8px_#fde047]"
+    inactive: "bg-gradient-to-r from-yellow-400/15 to-amber-500/10 text-yellow-100 border border-yellow-400/45",
+    dot: "bg-yellow-400"
   },
-  { // Purple / Pink (বেগুনি-গোলাপি)
+  {
     active: "bg-gradient-to-r from-fuchsia-500 via-purple-500 to-pink-500 text-white",
-    inactive: "bg-gradient-to-r from-purple-500/20 to-pink-500/15 text-pink-100 border border-pink-400/45 shadow-[0_2px_10px_-3px_rgba(236,72,153,0.35)]",
-    dot: "bg-fuchsia-400 shadow-[0_0_8px_#e879f9]"
+    inactive: "bg-gradient-to-r from-purple-500/15 to-pink-500/10 text-pink-100 border border-pink-400/45",
+    dot: "bg-fuchsia-400"
   },
-  { // Cyan / Teal (আকাশি)
+  {
     active: "bg-gradient-to-r from-cyan-400 via-teal-400 to-sky-500 text-slate-950",
-    inactive: "bg-gradient-to-r from-cyan-500/20 to-teal-500/15 text-cyan-100 border border-cyan-400/45 shadow-[0_2px_10px_-3px_rgba(34,211,238,0.35)]",
-    dot: "bg-cyan-300 shadow-[0_0_8px_#67e8f9]"
+    inactive: "bg-gradient-to-r from-cyan-500/15 to-teal-500/10 text-cyan-100 border border-cyan-400/45",
+    dot: "bg-cyan-400"
   }
 ];
 
@@ -868,12 +1083,12 @@ function renderCategories() {
       ? `<span class="text-[10px] leading-none">🔞</span>`
       : (catId === "all"
         ? `<span class="text-[10px] leading-none">✨</span>`
-        : `<span class="w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-white shadow-[0_0_6px_#fff]' : dotCls}"></span>`);
+        : `<span class="w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-white' : dotCls}"></span>`);
 
     if (isActive) {
       return `<span class="rgb-chip-ring"><button onclick="selectCategory('${esc(catId)}')" class="w-full h-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[11.5px] text-[11px] font-extrabold tracking-wide whitespace-nowrap transition active:scale-95 ${activeCls}">${icon}<span>${esc(label)}</span></button></span>`;
     }
-    return `<button onclick="selectCategory('${esc(catId)}')" class="flex-auto flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold tracking-wide whitespace-nowrap backdrop-blur-md transition active:scale-95 ${inactiveCls}">${icon}<span>${esc(label)}</span></button>`;
+    return `<button onclick="selectCategory('${esc(catId)}')" class="flex-auto flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold tracking-wide whitespace-nowrap transition active:scale-95 ${inactiveCls}">${icon}<span>${esc(label)}</span></button>`;
   };
 
   let html = makeBtn(
@@ -881,8 +1096,8 @@ function renderCategories() {
     "All",
     isAll,
     "bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-500 text-white",
-    "bg-gradient-to-r from-cyan-500/20 via-blue-500/15 to-purple-500/20 text-cyan-100 border border-cyan-400/45 shadow-[0_2px_10px_-3px_rgba(34,211,238,0.35)]",
-    "bg-cyan-300"
+    "bg-gradient-to-r from-cyan-500/15 via-blue-500/10 to-purple-500/15 text-cyan-100 border border-cyan-400/45",
+    "bg-cyan-400"
   );
 
   let colorIdx = 0;
@@ -894,7 +1109,7 @@ function renderCategories() {
         c.name,
         active,
         "bg-gradient-to-r from-rose-600 via-red-600 to-pink-600 text-white",
-        "bg-gradient-to-r from-rose-600/25 to-red-600/20 text-rose-100 border border-rose-400/55 shadow-[0_2px_10px_-3px_rgba(244,63,94,0.4)]",
+        "bg-gradient-to-r from-rose-600/20 to-red-600/15 text-rose-100 border border-rose-400/55",
         "bg-rose-400",
         true
       );
@@ -1052,13 +1267,16 @@ async function startLiveActivityLoop() {
   setInterval(() => {
     if (!liveActItems.length || document.getElementById("homeView").classList.contains("hidden")) return;
     const pill = document.getElementById("liveActivityPill");
+    const dot = document.getElementById("liveActDot");
     document.getElementById("liveActivityText").innerText = liveActItems[liveActIdx % liveActItems.length];
     liveActIdx++;
+    if (dot) dot.classList.add("animate-ping");
     pill.classList.remove("opacity-0", "translate-y-3");
     pill.classList.add("opacity-100", "translate-y-0");
     setTimeout(() => {
       pill.classList.add("opacity-0", "translate-y-3");
       pill.classList.remove("opacity-100", "translate-y-0");
+      if (dot) dot.classList.remove("animate-ping");
     }, 3800);
   }, 11000);
 }
@@ -1097,7 +1315,6 @@ function updateUserUI() {
     document.getElementById("profAvatarFallback").classList.add("hidden");
   }
 
-  // VIP Badge shown ONLY in Profile section
   if (USER.is_vip) {
     const pv = document.getElementById("profVip");
     pv.innerText = "👑 Active VIP Member";
@@ -1159,15 +1376,15 @@ function openMysteryModal() {
   document.getElementById("mysteryResultBanner").classList.add("hidden");
   document.getElementById("mysteryDoneBtn").classList.add("hidden");
   const styles = [
-    { cls: "from-amber-500/20 to-pink-500/15 border-amber-400/40", txt: "text-amber-200", label: "বক্স ১", delay: "0s" },
-    { cls: "from-purple-500/20 to-cyan-500/15 border-purple-400/40", txt: "text-purple-200", label: "বক্স ২", delay: "0.15s" },
-    { cls: "from-pink-500/20 to-amber-500/15 border-pink-400/40", txt: "text-pink-200", label: "বক্স ৩", delay: "0.3s" }
+    { cls: "from-amber-500/20 to-pink-500/15 border-amber-400/40", txt: "text-amber-200", label: "বক্স ১" },
+    { cls: "from-purple-500/20 to-cyan-500/15 border-purple-400/40", txt: "text-purple-200", label: "বক্স ২" },
+    { cls: "from-pink-500/20 to-amber-500/15 border-pink-400/40", txt: "text-pink-200", label: "বক্স ৩" }
   ];
   for (let i = 0; i < 3; i++) {
     const b = document.getElementById("mysBox" + i);
     b.disabled = false;
     b.className = `p-3.5 rounded-2xl bg-gradient-to-b ${styles[i].cls} border flex flex-col items-center justify-center gap-1.5 active:scale-95 transition`;
-    b.innerHTML = `<span class="text-3xl animate-bounce" style="animation-delay:${styles[i].delay}">🎁</span><span class="text-[11px] font-bold ${styles[i].txt}">${styles[i].label}</span>`;
+    b.innerHTML = `<span class="text-3xl">🎁</span><span class="text-[11px] font-bold ${styles[i].txt}">${styles[i].label}</span>`;
   }
   document.getElementById("mysteryModal").classList.remove("hidden");
 }
@@ -1267,15 +1484,9 @@ function formatCardRightBadge(v) {
   }
   if (v.content_type === "series") {
     const sc = Number(v.seasons_count || 0);
-    if (sc > 0 && v.series_mode === "season_complete") {
-      return `📺 ${sc} Seasons`;
-    }
-    if (sc > 1) {
-      return `📺 ${sc} Seasons • ${v.parts_count} Ep`;
-    }
-    if (sc === 1) {
-      return `📺 S01 • ${v.parts_count} Ep`;
-    }
+    if (sc > 0 && v.series_mode === "season_complete") return `📺 ${sc} Seasons`;
+    if (sc > 1) return `📺 ${sc} Seasons • ${v.parts_count} Ep`;
+    if (sc === 1) return `📺 S01 • ${v.parts_count} Ep`;
     return `📺 ${v.parts_count} Episodes`;
   }
   return `🎞️ ${v.parts_count} Parts`;
@@ -1296,16 +1507,16 @@ function renderHeroSpotlight(items) {
     return `
     <div onclick="openVideo('${v.id}')" class="min-w-full snap-center cine-card cursor-pointer">
       <div class="relative">
-        <img data-thumb-id="${v.id}" src="${imgSrc}" onerror="this.onerror=null;this.src=FALLBACK_THUMB;" class="w-full aspect-video object-cover bg-[#0b1020]"/>
-        <span class="absolute top-3 left-3 px-3 py-1 rounded-full text-[10px] font-bold bg-gradient-to-r from-amber-400 to-rose-500 text-black shadow-lg">🔥 #${i+1} SPOTLIGHT</span>
-        <span class="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-lg glass text-[11px] font-bold text-cyan-300">${esc(rightInfo)}</span>
+        <img decoding="async" ${i === 0 ? 'fetchpriority="high"' : 'loading="lazy"'} data-thumb-id="${v.id}" src="${imgSrc}" onerror="this.onerror=null;this.src=FALLBACK_THUMB;" class="w-full aspect-video object-cover bg-[#0b1020]"/>
+        <span class="absolute top-3 left-3 px-3 py-1 rounded-full text-[10px] font-bold bg-gradient-to-r from-amber-400 to-rose-500 text-black shadow">🔥 #${i+1} SPOTLIGHT</span>
+        <span class="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-lg card-pill text-[11px] font-bold text-cyan-300">${esc(rightInfo)}</span>
       </div>
       <div class="p-3.5 flex items-center justify-between gap-3">
         <div class="min-w-0">
           <h3 class="text-sm font-bold text-white line-clamp-1 leading-snug">${sBadge}${esc(v.title)}</h3>
           <p class="text-[11px] text-gray-400 mt-0.5">${v.category_name ? esc(v.category_name) + ' • ' : ''}👁 ${v.views} Views</p>
         </div>
-        <span class="shrink-0 px-4 py-2 rounded-full bg-gradient-to-r from-cyan-400 to-blue-500 text-black text-xs font-bold shadow-lg shadow-cyan-500/25">▶ Watch</span>
+        <span class="shrink-0 px-4 py-2 rounded-full bg-gradient-to-r from-cyan-400 to-blue-500 text-black text-xs font-bold shadow">▶ Watch</span>
       </div>
     </div>`;
   }).join("");
@@ -1334,19 +1545,19 @@ function buildCineCard(v, badgeText="") {
   const rightPill = formatCardRightBadge(v);
   const imgSrc = esc(v.thumbnail || FALLBACK_THUMB);
   const adminThumbBtn = USER.is_admin
-    ? `<button onclick="reloadVideoThumb('${v.id}', event)" title="Reload Thumbnail" class="absolute top-2.5 right-12 w-8 h-8 rounded-full glass flex items-center justify-center text-sm border border-cyan-400/40">🔄</button>`
+    ? `<button onclick="reloadVideoThumb('${v.id}', event)" title="Reload Thumbnail" class="absolute top-2.5 right-12 w-8 h-8 rounded-full card-pill flex items-center justify-center text-sm border border-cyan-400/40">🔄</button>`
     : "";
   return `
-    <div onclick="openVideo('${v.id}')" class="cine-card cursor-pointer transition active:scale-[0.98]">
+    <div onclick="openVideo('${v.id}')" class="cine-card cursor-pointer transition-transform duration-150 active:scale-[0.985]">
       <div class="relative">
-        <img loading="lazy" data-thumb-id="${v.id}" src="${imgSrc}" onerror="this.onerror=null;this.src=FALLBACK_THUMB;" class="w-full aspect-video object-cover bg-[#0b1020]"/>
+        <img loading="lazy" decoding="async" data-thumb-id="${v.id}" src="${imgSrc}" onerror="this.onerror=null;this.src=FALLBACK_THUMB;" class="w-full aspect-video object-cover bg-[#0b1020]"/>
         <div class="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-          ${sTag ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-black/80 border border-cyan-400/50 text-cyan-300 shadow">${sTag}</span>` : ""}
-          <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow">${esc(leftPill)}</span>
+          ${sTag ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold card-pill text-cyan-300">${sTag}</span>` : ""}
+          <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-pink-500 to-purple-600 text-white keep-white">${esc(leftPill)}</span>
         </div>
         ${adminThumbBtn}
-        <button data-save-id="${v.id}" onclick="toggleSave('${v.id}', event)" class="absolute top-2.5 right-2.5 w-8 h-8 rounded-full glass flex items-center justify-center text-sm">${savedIcon}</button>
-        <span class="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-lg glass text-[11px] font-bold text-cyan-300 shadow">${esc(rightPill)}</span>
+        <button data-save-id="${v.id}" onclick="toggleSave('${v.id}', event)" class="absolute top-2.5 right-2.5 w-8 h-8 rounded-full card-pill flex items-center justify-center text-sm">${savedIcon}</button>
+        <span class="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-lg card-pill text-[11px] font-bold text-cyan-300">${esc(rightPill)}</span>
       </div>
       <div class="p-3.5 pt-2.5">
         <div class="text-sm font-bold line-clamp-2 leading-snug text-white">${esc(v.title)}</div>
@@ -1395,7 +1606,7 @@ function renderSearchSuggestions(items, q, aiMatched=false) {
     const imgSrc = esc(v.thumbnail || FALLBACK_THUMB);
     return `
       <button onclick="hideSearchSuggest();openVideo('${v.id}');" class="w-full p-2.5 flex items-center gap-2.5 text-left hover:bg-white/10 active:bg-white/15 transition">
-        <img src="${imgSrc}" onerror="this.onerror=null;this.src=FALLBACK_THUMB;" class="w-16 h-9 rounded-lg object-cover shrink-0 bg-white/5 border border-white/10"/>
+        <img loading="lazy" decoding="async" src="${imgSrc}" onerror="this.onerror=null;this.src=FALLBACK_THUMB;" class="w-16 h-9 rounded-lg object-cover shrink-0 bg-white/5 border border-white/10"/>
         <div class="min-w-0 flex-1">
           <div class="text-xs font-bold text-white line-clamp-1">${sTag}${esc(v.title)}</div>
           <div class="text-[10px] text-cyan-300 mt-0.5">${v.category_name ? esc(v.category_name) + ' • ' : ''}${esc(info)}</div>
@@ -1493,12 +1704,12 @@ async function loadVideos(reset=false) {
         return `
         <div onclick="openVideo('${v.id}')" class="min-w-[210px] snap-start cine-card cursor-pointer">
           <div class="relative">
-            <img loading="lazy" data-thumb-id="${v.id}" src="${imgSrc}" onerror="this.onerror=null;this.src=FALLBACK_THUMB;" class="w-full aspect-video object-cover bg-[#0b1020]"/>
+            <img loading="lazy" decoding="async" data-thumb-id="${v.id}" src="${imgSrc}" onerror="this.onerror=null;this.src=FALLBACK_THUMB;" class="w-full aspect-video object-cover bg-[#0b1020]"/>
             <span class="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-black shadow">🔥 TOP</span>
-            <span class="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/80 text-[10px] font-bold text-amber-300">${esc(formatCardRightBadge(v))}</span>
+            <span class="absolute bottom-2 right-2 px-2 py-0.5 rounded card-pill text-[10px] font-bold text-amber-300">${esc(formatCardRightBadge(v))}</span>
           </div>
           <div class="p-2.5">
-            <div class="text-xs font-bold line-clamp-1">${sTag}${esc(v.title)}</div>
+            <div class="text-xs font-bold text-white line-clamp-1">${sTag}${esc(v.title)}</div>
             <div class="text-[10px] text-amber-400 mt-0.5">👁 ${v.views} Views</div>
           </div>
         </div>`;
@@ -1557,7 +1768,7 @@ function setupInfiniteScroll() {
       page++;
       loadVideos(false);
     }
-  }, { rootMargin: "220px" });
+  }, { rootMargin: "320px" });
   obs.observe(sentinel);
 }
 
@@ -1688,7 +1899,7 @@ function setupDetailRelatedScroll() {
     ) {
       loadDetailRelated(false);
     }
-  }, { rootMargin: "250px" });
+  }, { rootMargin: "320px" });
   obs.observe(sentinel);
 }
 
@@ -1927,7 +2138,6 @@ function _renderSeasonAndPartsUI() {
     sTabsEl.classList.add("hidden");
   }
 
-  // Quality & Pack Filter Chips for Series
   if (ctype === "series" && seasonParts.length > 1) {
     const qualList = [...new Set(seasonParts.map(p => getPartQuality(p)).filter(Boolean))]
       .sort((a, b) => getQualityRank(a) - getQualityRank(b));
@@ -1972,7 +2182,6 @@ function _renderSeasonAndPartsUI() {
     qTabsEl.classList.add("hidden");
   }
 
-  // Apply Quality / Pack filter
   if (ctype === "series" && CUR_SERIES_FILTER === "pack") {
     CUR_FILTERED_PARTS = seasonParts.filter(p => isSeriesPackPart(p));
   } else if (ctype === "series" && CUR_SERIES_FILTER !== "all") {
@@ -2425,7 +2634,7 @@ function _closeUnlockUI() {
   document.getElementById("unlockModal").classList.add("hidden");
 }
 
-// ---------------- LIVE CHAT FUNCTIONS ----------------
+// ---------------- LIVE CHAT FUNCTIONS (Fallback, upgraded cleanly by Jarvis plugin) ----------------
 async function openChatModal() {
   history.pushState({ view: "modal" }, "");
   tg.BackButton.show();
@@ -2509,7 +2718,7 @@ async function fetchChatMessages(forceScroll=false) {
       const aiAvatarUrl = m.avatar || CONFIG.ai_bot_avatar || "";
       const avatarHTML = isAi
         ? (aiAvatarUrl
-          ? `<img src="${esc(aiAvatarUrl)}" class="w-9 h-9 rounded-full object-cover border border-pink-400/60 shrink-0 shadow"/>`
+          ? `<img loading="lazy" decoding="async" src="${esc(aiAvatarUrl)}" class="w-9 h-9 rounded-full object-cover border border-pink-400/60 shrink-0 shadow"/>`
           : `<div class="w-9 h-9 rounded-full bg-gradient-to-tr from-pink-500 to-purple-500 flex items-center justify-center text-sm shrink-0 shadow">👩</div>`)
         : "";
       const replyQuote = m.reply_to_name
@@ -2566,7 +2775,7 @@ async function sendChatMessage() {
     clearChatReply();
     tg.HapticFeedback.impactOccurred("light");
     await fetchChatMessages(true);
-    setTimeout(() => fetchChatMessages(true), 2200);
+    setTimeout(() => fetchChatMessages(false), 2200);
   } catch (e) {
     errEl.innerText = e.message;
     errEl.classList.remove("hidden");
