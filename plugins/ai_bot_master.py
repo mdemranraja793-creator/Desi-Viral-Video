@@ -12,8 +12,9 @@ from urllib.parse import urlparse
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import httpx
+import aiohttp
 from bson import ObjectId
-from fastapi import Request, HTTPException
+from fastapi import Request, HTTPException, WebSocket, WebSocketDisconnect
 from aiogram import F, types
 from aiogram.filters import StateFilter
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, BufferedInputFile
@@ -26,13 +27,14 @@ except ImportError:
 
 PLUGIN_META = {
     "id": "ai_bot_master",
-    "name": "🎙️ Jarvis v6.1 (Masterpiece: Live Stream, Strict DB & All-Admin)",
-    "version": "6.1",
-    "description": "Live-to-Live চ্যাট স্ট্রিমিং, স্ক্রল ফিক্স, কঠোর নিজস্ব DB লক, সাজেশন + বাধ্যতামূলক Request বাটন, সরাসরি সব অ্যাডমিনের কাছে অ্যালার্ট ও ফুল Jarvis কন্ট্রোল।",
+    "name": "🎙️ Jarvis v7.0 (Final Masterpiece: Native Live Voice + Strict DB)",
+    "version": "7.0",
+    "description": "আসল Gemini Live-to-Live মানুষের মতো ভয়েস কল, চ্যাটবক্স লাইভ স্ট্রিমিং ও স্ক্রল ফিক্স, কঠোর DB লক, সাজেশন + বাধ্যতামূলক Request বাটন, সরাসরি সব অ্যাডমিন অ্যালার্ট ও ফুল Jarvis কন্ট্রোল।",
     "default_enabled": True,
     "ui_slot": "header",
     "config_schema": [
         {"key": "enable_live_voice", "label": "🎙️ Admin Live Voice Call চালু রাখবে?", "type": "boolean", "default": True},
+        {"key": "live_voice_actor", "label": "🗣️ Gemini Live মানুষের মতো কণ্ঠ (Aoede / Kore / Leda / Zephyr)", "type": "text", "default": "Aoede"},
         {"key": "enable_chat_cards", "label": "💬 চ্যাটে লাইভ স্ট্রিমিং, স্ক্রল ফিক্স, মুভি কার্ড ও রিকোয়েস্ট দেখাবে?", "type": "boolean", "default": True},
         {"key": "enable_dm_ai", "label": "🤖 বট DM-এ Jarvis ও ইউজার স্মার্ট চ্যাট/মুভি লিংক চালু?", "type": "boolean", "default": True},
         {"key": "dm_delete_user_msg", "label": "🧹 বট DM-এ সাধারণ ইউজারের মেসেজ ডিলিট করে পরিষ্কার রাখবে?", "type": "boolean", "default": False},
@@ -40,7 +42,7 @@ PLUGIN_META = {
         {"key": "enable_promo_system", "label": "🎁 শুধুমাত্র প্রোফাইলের ভেতর প্রোমো কোড দেখাবে?", "type": "boolean", "default": True},
         {"key": "proactive_care", "label": "💖 নিজে থেকেই বসের খোঁজ ও গুরুত্বপূর্ণ অ্যালার্ট পাঠাবে?", "type": "boolean", "default": True},
         {"key": "daily_morning_report", "label": "☀️ প্রতিদিন সকাল ৯:৩০-এ AI রিপোর্ট পাঠাবে?", "type": "boolean", "default": False},
-        {"key": "voice_name", "label": "মেয়ে কণ্ঠ (bn-BD-NabanitaNeural বা bn-IN-TanishaaNeural)", "type": "text", "default": "bn-BD-NabanitaNeural"},
+        {"key": "voice_name", "label": "ব্যাকআপ EdgeTTS কণ্ঠ (bn-BD-NabanitaNeural)", "type": "text", "default": "bn-BD-NabanitaNeural"},
         {"key": "extra_ai_rules", "label": "✨ AI পার্সোনালিটি নির্দেশনা (যেমন: বোল্ড/রোমান্টিক/হট ও অটো-টোন)", "type": "textarea", "default": ""}
     ]
 }
@@ -53,6 +55,7 @@ _USER_DM_MEMORY = defaultdict(lambda: deque(maxlen=10))
 _LIVE_CHAT_DRAFT = {"active": False, "text": "", "name": "", "avatar": "", "updated_at": 0.0}
 _GEM_KEY_IDX = {"i": 0}
 _GEM_MODELS_CACHE = {"models": [], "expires": 0.0}
+_GEM_LIVE_MODELS_CACHE = {"models": [], "expires": 0.0}
 _GEM_DEAD_MODELS = set()
 _BOT_USERNAME_CACHE = {"u": ""}
 
@@ -254,6 +257,41 @@ async def _get_gemini_models(client: httpx.AsyncClient, key: str, preferred: str
     return (out or ["gemini-2.5-flash", "gemini-flash-latest"])[:4]
 
 
+async def _get_gemini_live_audio_models(key: str) -> list:
+    now = time.time()
+    cached = _GEM_LIVE_MODELS_CACHE["models"] if now < _GEM_LIVE_MODELS_CACHE["expires"] else []
+    if cached:
+        return cached
+    found = []
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                headers={"X-goog-api-key": key}
+            )
+            if r.status_code == 200:
+                for m in (r.json() or {}).get("models") or []:
+                    name = (m.get("name") or "").replace("models/", "")
+                    methods = m.get("supportedGenerationMethods") or []
+                    if name and "bidiGenerateContent" in methods:
+                        found.append(name)
+                found.sort(key=lambda n: (
+                    0 if ("2.5" in n and "native-audio" in n.lower()) else (1 if "native-audio" in n.lower() else 2),
+                    n
+                ))
+    except Exception:
+        pass
+    defaults = [
+        "gemini-2.5-flash-native-audio-preview-12-2025",
+        "gemini-2.5-flash-native-audio-preview-09-2025",
+        "gemini-2.0-flash-live-001",
+    ]
+    merged = list(dict.fromkeys([*found, *defaults]))[:5]
+    _GEM_LIVE_MODELS_CACHE["models"] = merged
+    _GEM_LIVE_MODELS_CACHE["expires"] = now + 600
+    return merged
+
+
 def _build_gem_contents(history_msgs: list) -> list:
     contents = []
     for m in (history_msgs or []):
@@ -431,7 +469,7 @@ async def _transcribe_audio_with_ai(audio_bytes: bytes, mime_type: str, cfg: dic
     groq_keys = [str(k).strip() for k in (cfg.get("groq_api_keys") or []) if str(k).strip() and k != "__gemini_fallback__"]
     if groq_keys:
         ext = "ogg" if "ogg" in mime_type else ("mp4" if "mp4" in mime_type else "webm")
-        bn_prompt = "বাংলাদেশে কথা হচ্ছে। গিফট, কয়েন, ভিআইপি, ইউজার, চ্যানেল, পোস্ট, ব্রডকাস্ট, প্রোমো কোড, মিসিং মুভি, সুমি।"
+        bn_prompt = "বাংলাদেশে কথা হচ্ছে। গিফট, কয়েন, ভিআইপি, ইউজার, চ্যানেল, পোস্ট, ব্রডকাস্ট, প্রোমো কোড, মিসিং মুভি, তানহা।"
         async with httpx.AsyncClient(timeout=15.0) as client:
             for key in groq_keys[:2]:
                 for w_mdl in ("whisper-large-v3", "whisper-large-v3-turbo"):
@@ -517,15 +555,10 @@ def setup(ctx):
         return sorted(ids)
 
     async def _save_request_and_alert_all_admins(uid: int, uname: str, title: str) -> tuple:
-        """
-        রিকোয়েস্ট ডাটাবেজে সেভ করে এবং সরাসরি সাথে সাথেই সকল অ্যাডমিনের ইনবক্সে পাঠায়।
-        Returns: (created_bool, sent_admin_count)
-        """
         clean_title = re.sub(r"\s+", " ", (title or "").strip())[:120]
         if len(clean_title) < 2:
             return False, 0
 
-        # ৬০ সেকেন্ডের ভেতর একদম একই রিকোয়েস্ট ডুপ্লিকেট আটকায় (যাতে টেস্টে বাধা না হয়)
         recent = await requests_col.find_one({
             "user_id": int(uid),
             "title": {"$regex": f"^{re.escape(clean_title[:40])}$", "$options": "i"},
@@ -553,7 +586,6 @@ def setup(ctx):
             except Exception:
                 pass
 
-        # ব্যাকআপ ইনডেক্সে আছে কিনা দ্রুত চেক (অ্যাডমিন অ্যালার্টে দেখানোর জন্য)
         in_index = False
         try:
             kws = _clean_search_words(clean_title)
@@ -1454,7 +1486,238 @@ def setup(ctx):
                 return f"{pid} প্লাগইন {'ON' if val else 'OFF'} করা হয়েছে!", None, True
         return "", None, False
 
-    # ---------------- 3) JARVIS ADMIN AGENT ----------------
+    # ---------------- 3) GEMINI LIVE NATIVE AUDIO WEBSOCKET (REAL HUMAN VOICE CALL) ----------------
+    @ctx.api_router.websocket("/ai_bot_master/live-ws")
+    async def ws_admin_gemini_live(websocket: WebSocket):
+        await websocket.accept()
+        g_ws = None
+        aio_sess = None
+        recv_task = None
+
+        try:
+            auth_raw = await asyncio.wait_for(websocket.receive_text(), timeout=10.0)
+            auth_msg = json.loads(auth_raw)
+            tg_user = ctx.verify_telegram_init_data(str(auth_msg.get("initData") or ""))
+            admin_uid = int(tg_user["id"])
+            if admin_uid not in ctx.ADMIN_IDS:
+                await websocket.send_json({"type": "error", "msg": "শুধু অ্যাডমিন ব্যবহার করতে পারবেন!"})
+                await websocket.close()
+                return
+
+            en, pc = await ctx.get_plugin_config("ai_bot_master")
+            if not en or not pc.get("enable_live_voice", True):
+                await websocket.send_json({"type": "fallback", "msg": "Live Voice বন্ধ আছে।"})
+                await websocket.close()
+                return
+
+            cfg = await ctx.get_settings()
+            gem_keys, _ = _get_gemini_keys_from_cfg(cfg)
+            if not gem_keys:
+                await websocket.send_json({"type": "fallback", "msg": "Gemini API Key সেট করা নেই! ব্যাকআপ মোডে চলুন।"})
+                await websocket.close()
+                return
+
+            bot_name = (cfg.get("ai_bot_name") or "তানহা").strip()
+            live_actor = str(pc.get("live_voice_actor") or "Aoede").strip() or "Aoede"
+            extra_rules = str(pc.get("extra_ai_rules") or "").strip()
+            mem_note = await ctx.get_data("ai_bot_master", f"mem_{admin_uid}", "")
+            rules = await ctx.get_data("ai_bot_master", "learned_rules", []) or []
+            now_bd = datetime.now(BD_TZ).strftime("%Y-%m-%d %I:%M %p")
+            ch_list = await _discover_channels(cfg)
+
+            live_sys_prompt = (
+                f"You are '{bot_name}', Admin's warm, caring, natural-speaking Bangladeshi female partner & smart manager on a live phone call.\n"
+                f"Speak naturally in expressive Bangladeshi Bengali (with human warmth, natural intonation, subtle affection, never robotic). "
+                f"Keep voice replies concise, conversational and clear. BD Time: {now_bd}. Channels: {ch_list or 'None'}.\n"
+                f"Memory: [{mem_note or 'None'}]. Rules: {rules}. {extra_rules}\n"
+                f"You can run real database & bot tools via `jarvis_run_tool` whenever Boss asks to check stats, audit fraud, "
+                f"check missing movies, gift coins/VIP, create promo codes, or post to channels. Never pretend you did an action without calling `jarvis_run_tool`!"
+            )
+
+            live_tools = [{
+                "functionDeclarations": [
+                    {
+                        "name": "jarvis_run_tool",
+                        "description": "Execute any Jarvis admin tool or database query/action.",
+                        "parameters": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "action": {
+                                    "type": "STRING",
+                                    "description": "One of: business_advisor, fraud_check, missing_year, gift_users, create_promo, post_to_channel, broadcast, search_db_upload, repost_video, publish_video, fix_thumbs, db_query, db_write, learn_rule, save_channel"
+                                },
+                                "params_json": {
+                                    "type": "STRING",
+                                    "description": "JSON string of parameters for the action, e.g. '{\"year\":\"2024\"}' or '{\"collection\":\"users\",\"op\":\"count\",\"filter\":{}}'"
+                                }
+                            },
+                            "required": ["action"]
+                        }
+                    }
+                ]
+            }]
+
+            # Google Gemini Live WebSocket কানেকশন
+            live_models = await _get_gemini_live_audio_models(gem_keys[0])
+            aio_sess = aiohttp.ClientSession()
+            connected = False
+            last_err = ""
+
+            for key in gem_keys[:2]:
+                for mdl in live_models:
+                    ws_url = f"wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={key}"
+                    try:
+                        cand_ws = await aio_sess.ws_connect(ws_url, headers={"x-goog-api-key": key}, heartbeat=25.0)
+                        setup_pkt = {
+                            "setup": {
+                                "model": f"models/{mdl}",
+                                "generationConfig": {
+                                    "responseModalities": ["AUDIO"],
+                                    "speechConfig": {
+                                        "voiceConfig": {
+                                            "prebuiltVoiceConfig": {"voiceName": live_actor}
+                                        }
+                                    }
+                                },
+                                "systemInstruction": {"parts": [{"text": live_sys_prompt}]},
+                                "tools": live_tools
+                            }
+                        }
+                        await cand_ws.send_json(setup_pkt)
+                        first_msg = await asyncio.wait_for(cand_ws.receive(), timeout=8.0)
+                        if first_msg.type == aiohttp.WSMsgType.TEXT:
+                            f_data = json.loads(first_msg.data)
+                            if "setupComplete" in f_data or "serverContent" in f_data:
+                                g_ws = cand_ws
+                                connected = True
+                                break
+                        await cand_ws.close()
+                    except Exception as ex:
+                        last_err = str(ex)[:120]
+                        try:
+                            await cand_ws.close()
+                        except Exception:
+                            pass
+                if connected:
+                    break
+
+            if not connected or g_ws is None:
+                await websocket.send_json({"type": "fallback", "msg": f"Live API কানেক্ট হয়নি ({last_err or 'unavailable'}), ব্যাকআপ ভয়েস ব্যবহার করুন!"})
+                await websocket.close()
+                return
+
+            await websocket.send_json({"type": "ready", "model": mdl})
+
+            async def _google_to_browser():
+                try:
+                    async for msg in g_ws:
+                        if msg.type != aiohttp.WSMsgType.TEXT:
+                            if msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                                break
+                            continue
+                        data = json.loads(msg.data)
+
+                        sc = data.get("serverContent")
+                        if isinstance(sc, dict):
+                            if sc.get("interrupted"):
+                                await websocket.send_json({"type": "interrupted"})
+                            mt = sc.get("modelTurn") or {}
+                            for part in mt.get("parts") or []:
+                                inl = part.get("inlineData") or {}
+                                if inl.get("data") and "audio" in (inl.get("mimeType") or "audio"):
+                                    await websocket.send_json({"type": "audio", "data": inl["data"]})
+                                elif part.get("text") and not part.get("thought"):
+                                    await websocket.send_json({"type": "text", "who": bot_name, "text": part["text"]})
+                            ot = (sc.get("outputTranscription") or {}).get("text")
+                            if ot:
+                                await websocket.send_json({"type": "text", "who": bot_name, "text": ot})
+                            it = (sc.get("inputTranscription") or {}).get("text")
+                            if it:
+                                await websocket.send_json({"type": "text", "who": "আপনি", "text": it})
+                            if sc.get("turnComplete"):
+                                await websocket.send_json({"type": "turn_complete"})
+
+                        tc = data.get("toolCall")
+                        if isinstance(tc, dict):
+                            fn_responses = []
+                            for fc in tc.get("functionCalls") or []:
+                                call_id = fc.get("id", "")
+                                args = fc.get("args") or {}
+                                act = str(args.get("action") or "").strip()
+                                try:
+                                    p_dict = json.loads(args.get("params_json") or "{}")
+                                    if not isinstance(p_dict, dict):
+                                        p_dict = {}
+                                except Exception:
+                                    p_dict = {}
+                                p_dict["action"] = act
+
+                                tool_res, conf = "", None
+                                if act == "db_query":
+                                    tool_res = await _run_db_query(p_dict)
+                                elif act == "db_write":
+                                    tool_res, conf, _ = await _run_db_write(p_dict)
+                                else:
+                                    tool_res, conf, _ = await _run_special_tool(act, p_dict, admin_uid, cfg)
+
+                                if conf:
+                                    await websocket.send_json({"type": "confirm", "cid": conf[0], "label": conf[1], "text": tool_res})
+                                    tool_res = f"CONFIRMATION BUTTON SHOWN ON SCREEN: {tool_res}. Ask Boss to tap Confirm button."
+
+                                fn_responses.append({
+                                    "id": call_id,
+                                    "name": fc.get("name", "jarvis_run_tool"),
+                                    "response": {"result": str(tool_res or "Done")[:2000]}
+                                })
+                            if fn_responses:
+                                await g_ws.send_json({"toolResponse": {"functionResponses": fn_responses}})
+                except Exception as ex:
+                    print(f"[Jarvis LiveWS Google->Browser End] {ex}")
+
+            recv_task = asyncio.create_task(_google_to_browser())
+
+            while True:
+                raw_in = await websocket.receive_text()
+                pkt = json.loads(raw_in)
+                ptype = pkt.get("type")
+                if ptype == "audio" and pkt.get("data"):
+                    await g_ws.send_json({
+                        "realtimeInput": {
+                            "mediaChunks": [{"mimeType": "audio/pcm;rate=16000", "data": pkt["data"]}]
+                        }
+                    })
+                elif ptype == "text" and pkt.get("text"):
+                    await g_ws.send_json({
+                        "clientContent": {
+                            "turns": [{"role": "user", "parts": [{"text": str(pkt["text"])}]}],
+                            "turnComplete": True
+                        }
+                    })
+                elif ptype == "stop":
+                    break
+
+        except WebSocketDisconnect:
+            pass
+        except Exception as ex:
+            try:
+                await websocket.send_json({"type": "fallback", "msg": f"লাইভ সংযোগ বিচ্ছিন্ন ({str(ex)[:60]})"})
+            except Exception:
+                pass
+        finally:
+            if recv_task and not recv_task.done():
+                recv_task.cancel()
+            if g_ws is not None:
+                try:
+                    await g_ws.close()
+                except Exception:
+                    pass
+            if aio_sess is not None:
+                try:
+                    await aio_sess.close()
+                except Exception:
+                    pass
+
+    # ---------------- 4) JARVIS ADMIN AGENT (TEXT & FALLBACK VOICE) ----------------
     async def _run_jarvis_turn(admin_uid: int, txt_in: str, cfg: dict) -> tuple:
         keys = [str(k).strip() for k in (cfg.get("groq_api_keys") or []) if str(k).strip()]
         call_ai = main_ns.get("call_groq_chat")
@@ -1563,7 +1826,7 @@ def setup(ctx):
         _LIVE_MEMORY[admin_uid] = (hist + [{"role": "user", "content": txt_in}, {"role": "assistant", "content": reply_txt}])[-16:]
         return reply_txt, confirm_info
 
-    # ---------------- 4) LIVE VOICE API + BOT DM HANDLERS ----------------
+    # ---------------- 5) FALLBACK VOICE API + BOT DM HANDLERS ----------------
     @ctx.api_router.post("/ai_bot_master/live-voice")
     async def api_admin_live_voice(request: Request):
         en, pc = await ctx.get_plugin_config("ai_bot_master")
@@ -2313,159 +2576,339 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
 
       if (EN_VOICE) {
         const hBtn = document.getElementById("abmLiveVoiceHeaderBtn");
-        let callActive = false, holdMode = false, stream = null, actx = null, rec = null, chunks = [], audEl = null, spoken = false, raf = null;
-        const stopCall = (cu) => {
-          callActive = false; holdMode = false; cancelAnimationFrame(raf);
-          try { if (rec && rec.state !== "inactive") rec.stop(); } catch {}
-          try { if (stream) stream.getTracks().forEach(t => t.stop()); } catch {}
-          try { if (actx) actx.close(); } catch {}
-          try { if (audEl) { audEl.pause(); audEl = null; } } catch {}
-          rec = null; stream = null; actx = null;
-          if (cu) VVPlugin.closeModal();
-        };
+        let liveWs = null, liveActive = false, inCtx = null, outCtx = null, micStream = null, micProc = null;
+        let nextPlayTime = 0, activeOutSources = [], liveMuted = false;
+
+        let holdMode = false, rec = null, chunks = [], audEl = null, spoken = false, raf = null, fbCtx = null;
+
         const setUI = (st, sb, rc) => {
           const a = document.getElementById("abmVoiceState"), b = document.getElementById("abmVoiceSub"), o = document.getElementById("abmVoiceOrb");
           if (a) a.innerText = st;
           if (b) b.innerText = sb || "";
           if (o) o.className = "w-24 h-24 rounded-full flex items-center justify-center text-4xl shadow-2xl transition-all duration-300 " + rc;
         };
-        const playB64 = async (b64, rc) => {
+
+        const appendLog = (who, txt, cls) => {
+          const lg = document.getElementById("abmVoiceLog");
+          if (!lg || !txt) return;
+          lg.classList.remove("hidden");
+          const row = document.createElement("div");
+          row.className = cls || "text-pink-200 mt-1";
+          row.innerHTML = "<b>" + VVPlugin.esc(who) + ":</b> " + VVPlugin.esc(txt);
+          lg.appendChild(row);
+          lg.scrollTop = lg.scrollHeight;
+        };
+
+        const showConfirmUI = (cid, label, text) => {
+          const cb = document.getElementById("abmConfirmBox");
+          if (!cb || !cid) return;
+          if (text) appendLog(AI_NAME, text, "text-amber-200 mt-1");
+          cb.innerHTML =
+            '<div class="grid grid-cols-2 gap-2">' +
+            '<button id="abmConfYes" class="py-2 rounded-xl bg-emerald-400 text-black font-extrabold text-xs">' + VVPlugin.esc(label || "✅ কনফার্ম") + '</button>' +
+            '<button id="abmConfNo" class="py-2 rounded-xl bg-rose-500/30 border border-rose-400/50 text-rose-200 font-bold text-xs">❌ বাতিল</button>' +
+            '</div>';
+          cb.classList.remove("hidden");
+          const rc = async (yes) => {
+            cb.classList.add("hidden");
+            const cr = await VVPlugin.api("/api/p/ai_bot_master/confirm", "POST", { initData: window.Telegram.WebApp.initData, cid, yes });
+            appendLog(AI_NAME, cr.reply, "text-emerald-300 mt-1");
+            if (!liveActive && cr.audio_base64) await playB64(cr.audio_base64);
+          };
+          document.getElementById("abmConfYes").onclick = () => rc(true);
+          document.getElementById("abmConfNo").onclick = () => rc(false);
+        };
+
+        function clearOutAudio() {
+          activeOutSources.forEach(src => { try { src.stop(); } catch {} });
+          activeOutSources = [];
+          if (outCtx) nextPlayTime = outCtx.currentTime;
+        }
+
+        function playPcm24kBase64(b64) {
+          if (!outCtx) return;
+          if (outCtx.state === "suspended") outCtx.resume().catch(() => {});
+          const bin = atob(b64);
+          const len = bin.length;
+          const bytes = new Uint8Array(len);
+          for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+          const view = new DataView(bytes.buffer);
+          const numSamples = Math.floor(len / 2);
+          if (!numSamples) return;
+          const floatBuf = new Float32Array(numSamples);
+          for (let i = 0; i < numSamples; i++) {
+            floatBuf[i] = view.getInt16(i * 2, true) / 32768.0;
+          }
+          const audioBuf = outCtx.createBuffer(1, numSamples, 24000);
+          audioBuf.copyToChannel(floatBuf, 0);
+          const src = outCtx.createBufferSource();
+          src.buffer = audioBuf;
+          src.connect(outCtx.destination);
+          const startAt = Math.max(outCtx.currentTime + 0.02, nextPlayTime);
+          src.start(startAt);
+          nextPlayTime = startAt + audioBuf.duration;
+          activeOutSources.push(src);
+          src.onended = () => {
+            activeOutSources = activeOutSources.filter(s => s !== src);
+            if (activeOutSources.length === 0 && liveActive) {
+              setUI("🟢 লাইভ কল চলছে...", "কথা বলো (যেকোনো সময় থামাতে পারো)", "bg-gradient-to-tr from-emerald-400 to-cyan-500 ring-4 ring-emerald-400/50 scale-105");
+            }
+          };
+          setUI("🔊 " + AI_NAME + " বলছে...", "সরাসরি মানুষের কণ্ঠে উত্তর দিচ্ছে", "bg-gradient-to-tr from-pink-500 to-purple-600 scale-105 ring-4 ring-pink-400/50");
+        }
+
+        function downsampleTo16kPcmB64(float32Arr, inRate) {
+          const outRate = 16000;
+          let resampled;
+          if (inRate === outRate) {
+            resampled = float32Arr;
+          } else {
+            const ratio = inRate / outRate;
+            const newLen = Math.round(float32Arr.length / ratio);
+            resampled = new Float32Array(newLen);
+            for (let i = 0; i < newLen; i++) {
+              const pos = i * ratio;
+              const idx = Math.floor(pos);
+              const frac = pos - idx;
+              const s0 = float32Arr[idx] || 0;
+              const s1 = float32Arr[Math.min(idx + 1, float32Arr.length - 1)] || 0;
+              resampled[i] = s0 + frac * (s1 - s0);
+            }
+          }
+          const pcm = new Int16Array(resampled.length);
+          for (let i = 0; i < resampled.length; i++) {
+            const clamped = Math.max(-1, Math.min(1, resampled[i]));
+            pcm[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7FFF;
+          }
+          const u8 = new Uint8Array(pcm.buffer);
+          let bin = "";
+          for (let i = 0; i < u8.length; i += 8192) {
+            bin += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+          }
+          return btoa(bin);
+        }
+
+        const stopAllCalls = (closeMod) => {
+          liveActive = false;
+          holdMode = false;
+          cancelAnimationFrame(raf);
+          clearOutAudio();
+          try { if (liveWs && liveWs.readyState <= 1) { liveWs.send(JSON.stringify({ type: "stop" })); liveWs.close(); } } catch {}
+          try { if (micProc) { micProc.disconnect(); micProc = null; } } catch {}
+          try { if (rec && rec.state !== "inactive") rec.stop(); } catch {}
+          try { if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; } } catch {}
+          try { if (inCtx) { inCtx.close(); inCtx = null; } } catch {}
+          try { if (outCtx) { outCtx.close(); outCtx = null; } } catch {}
+          try { if (fbCtx) { fbCtx.close(); fbCtx = null; } } catch {}
+          try { if (audEl) { audEl.pause(); audEl = null; } } catch {}
+          liveWs = null; rec = null;
+          const scb = document.getElementById("abmStartCallBtn");
+          const htb = document.getElementById("abmHoldTalkBtn");
+          const stp = document.getElementById("abmStopCallBtn");
+          const fsb = document.getElementById("abmForceSendBtn");
+          if (scb) scb.classList.remove("hidden");
+          if (htb) htb.classList.remove("hidden");
+          if (stp) stp.classList.add("hidden");
+          if (fsb) fsb.classList.add("hidden");
+          if (closeMod) VVPlugin.closeModal();
+        };
+
+        async function startGeminiLiveCall() {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            VVPlugin.showToast("মাইক সাপোর্ট নেই!", "error");
+            return;
+          }
+          setUI("🟡 কানেক্ট হচ্ছে...", "Gemini Live মানুষের কণ্ঠ প্রস্তুত হচ্ছে", "bg-gradient-to-tr from-amber-400 to-orange-500 animate-pulse scale-95");
+          try {
+            micStream = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+            });
+            const AC = window.AudioContext || window.webkitAudioContext;
+            inCtx = new AC({ sampleRate: 16000 });
+            outCtx = new AC({ sampleRate: 24000 });
+            if (inCtx.state === "suspended") await inCtx.resume();
+            if (outCtx.state === "suspended") await outCtx.resume();
+            nextPlayTime = outCtx.currentTime;
+
+            const proto = location.protocol === "https:" ? "wss:" : "ws:";
+            const wsUrl = proto + "//" + location.host + "/api/p/ai_bot_master/live-ws";
+            liveWs = new WebSocket(wsUrl);
+
+            liveWs.onopen = () => {
+              liveWs.send(JSON.stringify({ type: "auth", initData: window.Telegram.WebApp.initData }));
+            };
+
+            liveWs.onmessage = (ev) => {
+              try {
+                const pkt = JSON.parse(ev.data);
+                if (pkt.type === "ready") {
+                  liveActive = true;
+                  document.getElementById("abmStartCallBtn")?.classList.add("hidden");
+                  document.getElementById("abmHoldTalkBtn")?.classList.add("hidden");
+                  document.getElementById("abmStopCallBtn")?.classList.remove("hidden");
+                  setUI("🟢 লাইভ কল চলছে!", "সরাসরি কথা বলো — একদম মানুষের মতো শুনছে", "bg-gradient-to-tr from-emerald-400 to-cyan-500 ring-4 ring-emerald-400/50 scale-105");
+                  const src = inCtx.createMediaStreamSource(micStream);
+                  micProc = inCtx.createScriptProcessor(2048, 1, 1);
+                  micProc.onaudioprocess = (e) => {
+                    if (!liveActive || liveMuted || !liveWs || liveWs.readyState !== 1) return;
+                    const ch0 = e.inputBuffer.getChannelData(0);
+                    const b64 = downsampleTo16kPcmB64(ch0, inCtx.sampleRate);
+                    liveWs.send(JSON.stringify({ type: "audio", data: b64 }));
+                  };
+                  src.connect(micProc);
+                  micProc.connect(inCtx.destination);
+                } else if (pkt.type === "audio" && pkt.data) {
+                  playPcm24kBase64(pkt.data);
+                } else if (pkt.type === "interrupted") {
+                  clearOutAudio();
+                  setUI("🟢 শুনছি...", "বলো...", "bg-gradient-to-tr from-emerald-400 to-cyan-500 ring-4 ring-emerald-400/50 scale-105");
+                } else if (pkt.type === "text" && pkt.text) {
+                  appendLog(pkt.who || AI_NAME, pkt.text, pkt.who === "আপনি" ? "text-cyan-300 mt-1" : "text-pink-200 mt-1");
+                } else if (pkt.type === "confirm" && pkt.cid) {
+                  showConfirmUI(pkt.cid, pkt.label, pkt.text);
+                } else if (pkt.type === "fallback" || pkt.type === "error") {
+                  VVPlugin.showToast(pkt.msg || "ব্যাকআপ মোডে চালু হয়েছে", "info");
+                  stopAllCalls(false);
+                  setUI("💖 ব্যাকআপ মোড প্রস্তুত", "🎙️ ধরে কথা বলুন বা নিচে লিখুন", "bg-gradient-to-tr from-cyan-500 to-purple-600");
+                }
+              } catch {}
+            };
+
+            liveWs.onerror = () => {
+              if (liveActive) {
+                stopAllCalls(false);
+                setUI("💖 প্রস্তুত", "আবার কল করুন বা ধরে কথা বলুন", "bg-gradient-to-tr from-cyan-500 to-purple-600");
+              }
+            };
+          } catch (e) {
+            VVPlugin.showToast(e.message || "মাইক চালু করা যায়নি", "error");
+            stopAllCalls(false);
+          }
+        }
+
+        const playB64 = async (b64) => {
           if (!b64) {
-            if (rc && callActive) startCycle();
-            else setUI("💖 প্রস্তুত", "কথা বলো...", "bg-gradient-to-tr from-cyan-500 to-purple-600");
+            setUI("💖 প্রস্তুত", "কথা বলো...", "bg-gradient-to-tr from-cyan-500 to-purple-600");
             return;
           }
           setUI("🔊 " + AI_NAME + " বলছে...", "", "bg-gradient-to-tr from-pink-500 to-purple-600 scale-105 ring-4 ring-pink-400/50");
           const a = new Audio("data:audio/mp3;base64," + b64);
           audEl = a;
-          a.onended = () => { audEl = null; if (rc && callActive) startCycle(); else setUI("💖 প্রস্তুত", "কথা বলো...", "bg-gradient-to-tr from-cyan-500 to-purple-600"); };
-          a.onerror = () => { audEl = null; if (rc && callActive) startCycle(); };
-          await a.play().catch(() => { if (rc && callActive) startCycle(); });
+          a.onended = () => { audEl = null; setUI("💖 প্রস্তুত", "কথা বলো...", "bg-gradient-to-tr from-cyan-500 to-purple-600"); };
+          a.onerror = () => { audEl = null; };
+          await a.play().catch(() => {});
         };
+
         const sendVT = async (pl) => {
+          if (liveActive && liveWs && liveWs.readyState === 1 && pl.text) {
+            appendLog("আপনি", pl.text, "text-cyan-300 mt-1");
+            liveWs.send(JSON.stringify({ type: "text", text: pl.text }));
+            return;
+          }
           setUI("🟡 কাজ করছি...", "অপেক্ষা করো...", "bg-gradient-to-tr from-amber-400 to-orange-500 animate-pulse scale-95");
           try {
             const res = await VVPlugin.api("/api/p/ai_bot_master/live-voice", "POST", { initData: window.Telegram.WebApp.initData, ...pl });
             if (res.empty) {
               if (res.hint) VVPlugin.showToast(res.hint, "info");
-              if (callActive) startCycle(); else setUI("💖 প্রস্তুত", "স্পষ্ট বলো", "bg-gradient-to-tr from-cyan-500 to-purple-600");
+              setUI("💖 প্রস্তুত", "স্পষ্ট বলো", "bg-gradient-to-tr from-cyan-500 to-purple-600");
               return;
             }
-            const lg = document.getElementById("abmVoiceLog"), cb = document.getElementById("abmConfirmBox");
-            if (lg) {
-              lg.innerHTML = '<div class="text-cyan-300"><b>আপনি:</b> ' + VVPlugin.esc(res.transcript) + '</div><div class="text-pink-200 mt-1"><b>' + AI_NAME + ':</b> ' + VVPlugin.esc(res.reply) + '</div>';
-              lg.classList.remove("hidden");
+            appendLog("আপনি", res.transcript, "text-cyan-300 mt-1");
+            appendLog(AI_NAME, res.reply, "text-pink-200 mt-1");
+            if (res.confirm && res.confirm.cid) {
+              showConfirmUI(res.confirm.cid, res.confirm.label, "");
+            } else {
+              document.getElementById("abmConfirmBox")?.classList.add("hidden");
             }
-            if (cb) {
-              if (res.confirm && res.confirm.cid) {
-                cb.innerHTML =
-                  '<div class="grid grid-cols-2 gap-2">' +
-                  '<button id="abmConfYes" class="py-2 rounded-xl bg-emerald-400 text-black font-extrabold text-xs">' + VVPlugin.esc(res.confirm.label || "✅ কনফার্ম") + '</button>' +
-                  '<button id="abmConfNo" class="py-2 rounded-xl bg-rose-500/30 border border-rose-400/50 text-rose-200 font-bold text-xs">❌ বাতিল</button>' +
-                  '</div>';
-                cb.classList.remove("hidden");
-                const rc = async (yes) => {
-                  cb.classList.add("hidden");
-                  const cr = await VVPlugin.api("/api/p/ai_bot_master/confirm", "POST", { initData: window.Telegram.WebApp.initData, cid: res.confirm.cid, yes });
-                  if (lg) lg.innerHTML += '<div class="text-emerald-300 mt-1"><b>' + AI_NAME + ':</b> ' + VVPlugin.esc(cr.reply) + '</div>';
-                  await playB64(cr.audio_base64, callActive);
-                };
-                document.getElementById("abmConfYes").onclick = () => rc(true);
-                document.getElementById("abmConfNo").onclick = () => rc(false);
-              } else {
-                cb.classList.add("hidden");
-              }
-            }
-            await playB64(res.audio_base64, callActive);
+            await playB64(res.audio_base64);
           } catch (e) {
             VVPlugin.showToast(e.message, "error");
-            if (callActive) setTimeout(startCycle, 1200);
-            else setUI("💖 প্রস্তুত", "আবার বলো", "bg-gradient-to-tr from-cyan-500 to-purple-600");
+            setUI("💖 প্রস্তুত", "আবার বলো", "bg-gradient-to-tr from-cyan-500 to-purple-600");
           }
         };
-        const startCycle = () => {
-          if ((!callActive && !holdMode) || !stream || !actx) return;
-          chunks = []; spoken = holdMode;
+
+        const startHoldCycle = async () => {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            VVPlugin.showToast("মাইক সাপোর্ট নেই!", "error");
+            return;
+          }
+          if (!micStream) {
+            micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+          }
+          chunks = [];
           const mm = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : (MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "");
-          rec = mm ? new MediaRecorder(stream, { mimeType: mm }) : new MediaRecorder(stream);
+          rec = mm ? new MediaRecorder(micStream, { mimeType: mm }) : new MediaRecorder(micStream);
           rec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
           rec.onstop = () => {
-            cancelAnimationFrame(raf);
-            if ((!callActive && !holdMode) || !spoken || !chunks.length) { if (callActive) startCycle(); return; }
+            if (!chunks.length) return;
             const bl = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
             const rd = new FileReader();
-            rd.onloadend = () => { if (!callActive && !holdMode) return; holdMode = false; sendVT({ audio_base64: rd.result, mime_type: bl.type || "audio/webm" }); };
+            rd.onloadend = () => { holdMode = false; sendVT({ audio_base64: rd.result, mime_type: bl.type || "audio/webm" }); };
             rd.readAsDataURL(bl);
           };
           rec.start(200);
-          setUI("🟢 শুনছি... মন খুলে বলো", holdMode ? "শেষে ছাড়ো" : "থামলেই উত্তর দেব", "bg-gradient-to-tr from-emerald-400 to-cyan-500 ring-4 ring-emerald-400/50 scale-105");
-          if (holdMode) return;
-          const src = actx.createMediaStreamSource(stream), an = actx.createAnalyser();
-          an.fftSize = 512; src.connect(an);
-          const bf = new Uint8Array(an.frequencyBinCount), st0 = Date.now();
-          let llt = Date.now();
-          const mon = () => {
-            if (!callActive || !rec || rec.state !== "recording") return;
-            an.getByteFrequencyData(bf);
-            let sm = 0; for (let i = 2; i < 50; i++) sm += bf[i];
-            if ((sm / 48) > 12) { spoken = true; llt = Date.now(); }
-            const nw = Date.now();
-            if ((spoken && (nw - llt) > 1800) || (nw - st0) > 14000) { try { rec.stop(); } catch {} return; }
-            raf = requestAnimationFrame(mon);
-          };
-          raf = requestAnimationFrame(mon);
+          setUI("🟢 শুনছি...", "বলা শেষে ছেড়ে দাও", "bg-gradient-to-tr from-emerald-400 to-cyan-500 ring-4 ring-emerald-400/50 scale-105");
         };
-        const initMic = async () => {
-          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { VVPlugin.showToast("মাইক সাপোর্ট নেই!", "error"); return false; }
-          if (!stream) stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-          if (!actx) { const AC = window.AudioContext || window.webkitAudioContext; actx = new AC(); }
-          return true;
-        };
+
         if (hBtn) {
           hBtn.onclick = () => {
             VVPlugin.openModal(
-              "💖 " + AI_NAME + " (Jarvis)",
+              "💖 " + AI_NAME + " (Live Call)",
               '<div class="flex flex-col items-center space-y-2.5 py-1 text-center">' +
               '<div id="abmVoiceOrb" class="w-24 h-24 rounded-full bg-gradient-to-tr from-cyan-500 to-purple-600 flex items-center justify-center text-4xl shadow-2xl transition-all">👩</div>' +
               '<div><div id="abmVoiceState" class="text-sm font-extrabold text-white">💖 প্রস্তুত আছি!</div>' +
-              '<div id="abmVoiceSub" class="text-[11px] text-gray-300 mt-0.5">মিসিং মুভি, গিফট, চ্যানেল পোস্ট, প্রোমো কোড—যা বলবে হিসাব করে করব</div></div>' +
-              '<div id="abmVoiceLog" class="hidden w-full p-2.5 rounded-2xl bg-black/50 border border-white/10 text-left text-[11px] max-h-32 overflow-y-auto"></div>' +
+              '<div id="abmVoiceSub" class="text-[11px] text-gray-300 mt-0.5">আসল মানুষের কণ্ঠে Live কল বা Jarvis অর্ডার</div></div>' +
+              '<div id="abmVoiceLog" class="hidden w-full p-2.5 rounded-2xl bg-black/50 border border-white/10 text-left text-[11px] max-h-36 overflow-y-auto"></div>' +
               '<div id="abmConfirmBox" class="hidden w-full"></div>' +
               '<div class="w-full grid grid-cols-2 gap-2">' +
-              '<button id="abmStartCallBtn" class="py-2.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-cyan-400 text-black font-extrabold text-xs shadow-lg">📞 লাইভ কল</button>' +
+              '<button id="abmStartCallBtn" class="py-2.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-cyan-400 text-black font-extrabold text-xs shadow-lg">📞 Live Call (Human)</button>' +
               '<button id="abmHoldTalkBtn" class="py-2.5 rounded-2xl bg-gradient-to-r from-purple-500 to-pink-500 text-white font-extrabold text-xs shadow-lg select-none">🎙️ ধরে কথা বলুন</button>' +
-              '<button id="abmForceSendBtn" class="hidden py-2.5 rounded-xl bg-amber-400 text-black font-extrabold text-xs">📤 এখনই পাঠান</button>' +
-              '<button id="abmStopCallBtn" class="hidden py-2.5 rounded-xl bg-rose-500 text-white font-extrabold text-xs">🔴 কল কাটুন</button>' +
+              '<button id="abmStopCallBtn" class="hidden col-span-2 py-2.5 rounded-xl bg-rose-500 text-white font-extrabold text-xs">🔴 কল কাটুন</button>' +
               '</div>' +
               '<div class="w-full flex gap-1.5 pt-1 border-t border-white/10">' +
               '<input id="abmTextCmdInp" type="text" placeholder="অর্ডার দাও (যেমন: ২০২৪ সালের মিসিং মুভি দেখাও)..." class="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white focus:outline-none" />' +
               '<button id="abmTextCmdBtn" class="px-3 py-2 rounded-xl bg-pink-500 text-white text-xs font-bold">পাঠান</button>' +
               '</div></div>'
             );
-            document.getElementById("abmStartCallBtn").onclick = async () => {
-              if (!(await initMic())) return;
-              callActive = true; holdMode = false;
-              document.getElementById("abmStartCallBtn").classList.add("hidden");
-              document.getElementById("abmHoldTalkBtn").classList.add("hidden");
-              document.getElementById("abmStopCallBtn").classList.remove("hidden");
-              document.getElementById("abmForceSendBtn").classList.remove("hidden");
-              startCycle();
-            };
-            document.getElementById("abmStopCallBtn").onclick = () => stopCall(true);
-            document.getElementById("abmForceSendBtn").onclick = () => { if (rec && rec.state === "recording") { spoken = true; try { rec.stop(); } catch {} } };
+            document.getElementById("abmStartCallBtn").onclick = startGeminiLiveCall;
+            document.getElementById("abmStopCallBtn").onclick = () => stopAllCalls(true);
+
             const hb = document.getElementById("abmHoldTalkBtn");
-            const bh = async (ev) => { ev.preventDefault(); if (callActive || !(await initMic())) return; holdMode = true; spoken = true; hb.innerText = "🔴 শুনছি... ছাড়ো"; startCycle(); };
-            const eh = (ev) => { ev.preventDefault(); hb.innerText = "🎙️ ধরে কথা বলুন"; if (holdMode && rec && rec.state === "recording") try { rec.stop(); } catch {} };
+            const bh = async (ev) => {
+              ev.preventDefault();
+              if (liveActive) return;
+              holdMode = true;
+              hb.innerText = "🔴 শুনছি... ছাড়ো";
+              await startHoldCycle();
+            };
+            const eh = (ev) => {
+              ev.preventDefault();
+              hb.innerText = "🎙️ ধরে কথা বলুন";
+              if (holdMode && rec && rec.state === "recording") {
+                try { rec.stop(); } catch {}
+              }
+            };
             hb.addEventListener("touchstart", bh, { passive: false });
             hb.addEventListener("touchend", eh, { passive: false });
             hb.addEventListener("mousedown", bh);
             hb.addEventListener("mouseup", eh);
-            const stc = () => { const i = document.getElementById("abmTextCmdInp"), t = i.value.trim(); if (!t) return; i.value = ""; sendVT({ text: t }); };
+
+            const stc = () => {
+              const i = document.getElementById("abmTextCmdInp");
+              const t = i.value.trim();
+              if (!t) return;
+              i.value = "";
+              sendVT({ text: t });
+            };
             document.getElementById("abmTextCmdBtn").onclick = stc;
             document.getElementById("abmTextCmdInp").onkeydown = (e) => { if (e.key === "Enter") stc(); };
+
             const oc = window.closeAllModals;
             if (typeof oc === "function" && !oc._abmHooked) {
-              window.closeAllModals = function() { stopCall(false); return oc.apply(this, arguments); };
+              window.closeAllModals = function() {
+                stopAllCalls(false);
+                return oc.apply(this, arguments);
+              };
               window.closeAllModals._abmHooked = true;
             }
           };
