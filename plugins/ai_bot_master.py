@@ -26,9 +26,9 @@ except ImportError:
 
 PLUGIN_META = {
     "id": "ai_bot_master",
-    "name": "🎙️ Jarvis v6.0 (Masterpiece: Live Stream, Strict DB & All-Admin)",
-    "version": "6.0",
-    "description": "Live-to-Live চ্যাট স্ট্রিমিং, স্ক্রল ফিক্স, কঠোর নিজস্ব DB লক, সাজেশন + বাধ্যতামূলক Request বাটন, সব অ্যাডমিনের কাছে অ্যালার্ট, অটো-টোন DM ও ফুল Jarvis কন্ট্রোল।",
+    "name": "🎙️ Jarvis v6.1 (Masterpiece: Live Stream, Strict DB & All-Admin)",
+    "version": "6.1",
+    "description": "Live-to-Live চ্যাট স্ট্রিমিং, স্ক্রল ফিক্স, কঠোর নিজস্ব DB লক, সাজেশন + বাধ্যতামূলক Request বাটন, সরাসরি সব অ্যাডমিনের কাছে অ্যালার্ট ও ফুল Jarvis কন্ট্রোল।",
     "default_enabled": True,
     "ui_slot": "header",
     "config_schema": [
@@ -516,68 +516,80 @@ def setup(ctx):
             pass
         return sorted(ids)
 
-    async def _save_request_and_alert_all_admins(uid: int, uname: str, title: str) -> bool:
+    async def _save_request_and_alert_all_admins(uid: int, uname: str, title: str) -> tuple:
+        """
+        রিকোয়েস্ট ডাটাবেজে সেভ করে এবং সরাসরি সাথে সাথেই সকল অ্যাডমিনের ইনবক্সে পাঠায়।
+        Returns: (created_bool, sent_admin_count)
+        """
         clean_title = re.sub(r"\s+", " ", (title or "").strip())[:120]
         if len(clean_title) < 2:
-            return False
+            return False, 0
 
-        existing = await requests_col.find_one({
+        # ৬০ সেকেন্ডের ভেতর একদম একই রিকোয়েস্ট ডুপ্লিকেট আটকায় (যাতে টেস্টে বাধা না হয়)
+        recent = await requests_col.find_one({
             "user_id": int(uid),
             "title": {"$regex": f"^{re.escape(clean_title[:40])}$", "$options": "i"},
-            "created_at": {"$gte": datetime.now(timezone.utc) - timedelta(minutes=10)}
+            "created_at": {"$gte": datetime.now(timezone.utc) - timedelta(seconds=60)}
         })
-        if existing:
-            return False
+        if recent:
+            return False, 0
 
         res = await requests_col.insert_one({
             "user_id": int(uid),
             "name": (uname or "User")[:60],
             "title": clean_title,
-            "dbm_checked": False,
+            "dbm_checked": True,
             "created_at": datetime.now(timezone.utc)
         })
         req_id = str(res.inserted_id)
 
-        async def _notify():
-            all_admins = await _get_all_admin_ids()
-            ctx_admins = {int(x) for x in (ctx.ADMIN_IDS or [])}
-            loaded = main_ns.get("LOADED_PLUGINS") or {}
-            dbm_enabled = False
-            if "smart_db_matcher" in loaded:
-                try:
-                    en, _ = await ctx.get_plugin_config("smart_db_matcher")
-                    dbm_enabled = bool(en)
-                except Exception:
-                    pass
+        all_admins = await _get_all_admin_ids()
+        loaded = main_ns.get("LOADED_PLUGINS") or {}
+        dbm_enabled = False
+        if "smart_db_matcher" in loaded:
+            try:
+                en, _ = await ctx.get_plugin_config("smart_db_matcher")
+                dbm_enabled = bool(en)
+            except Exception:
+                pass
 
-            if dbm_enabled:
-                await asyncio.sleep(7)
-                doc_now = await requests_col.find_one({"_id": res.inserted_id})
-                dbm_done = bool(doc_now and doc_now.get("dbm_checked"))
-                targets = [aid for aid in all_admins if (aid not in ctx_admins) or (not dbm_done)]
-            else:
-                targets = all_admins
+        # ব্যাকআপ ইনডেক্সে আছে কিনা দ্রুত চেক (অ্যাডমিন অ্যালার্টে দেখানোর জন্য)
+        in_index = False
+        try:
+            kws = _clean_search_words(clean_title)
+            if kws:
+                cnt_ix = await index_col.count_documents({"$and": [{"search_text": {"$regex": re.escape(w), "$options": "i"}} for w in kws[:3]]})
+                in_index = cnt_ix > 0
+        except Exception:
+            pass
 
-            if not targets:
-                return
+        idx_note = "\n📦 <i>ডাটাবেস চ্যানেলে এই নামের ফাইল থাকতে পারে!</i>" if in_index else ""
+        alert_txt = (
+            f"📩 <b>নতুন মুভি রিকোয়েস্ট এসেছে!</b>\n\n"
+            f"👤 <b>{html.escape(uname or 'User')}</b> (<code>{uid}</code>)\n"
+            f"🎬 <b>{html.escape(clean_title)}</b>{idx_note}"
+        )
 
-            txt = (
-                f"📩 <b>নতুন মুভি রিকোয়েস্ট এসেছে!</b>\n\n"
-                f"👤 <b>{html.escape(uname or 'User')}</b> (<code>{uid}</code>)\n"
-                f"🎬 <b>{html.escape(clean_title)}</b>"
-            )
+        kb = None
+        if dbm_enabled:
             kb = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="🔍 ডাটাবেজে খুঁজুন", callback_data=f"dbm_recheck:{req_id}")]
-            ]) if dbm_enabled else None
+                [InlineKeyboardButton(text="🔍 ডাটাবেজে খুঁজুন ও আপলোড", callback_data=f"dbm_recheck:{req_id}")],
+                [
+                    InlineKeyboardButton(text="💬 রিপ্লাই দিন", callback_data=f"dbm_rep:{req_id}"),
+                    InlineKeyboardButton(text="✅ ডান / মুছুন", callback_data=f"dbm_done:{req_id}")
+                ]
+            ])
 
-            for aid in targets:
-                try:
-                    await ctx.bot.send_message(aid, txt, parse_mode="HTML", reply_markup=kb)
-                except Exception:
-                    pass
+        bot_obj = ctx.bot or main_ns.get("bot")
+        sent_cnt = 0
+        for aid in all_admins:
+            try:
+                await bot_obj.send_message(aid, alert_txt, parse_mode="HTML", reply_markup=kb)
+                sent_cnt += 1
+            except Exception as ex:
+                print(f"[ABM Admin Alert Error] aid={aid}: {ex}")
 
-        asyncio.create_task(_notify())
-        return True
+        return True, sent_cnt
 
     def _serialize_card(d: dict, bot_u: str = "") -> dict:
         vid_id = str(d["_id"])
@@ -930,8 +942,12 @@ def setup(ctx):
         t = str(b.get("title") or "").strip()[:120]
         if len(t) < 2:
             raise HTTPException(400, "সঠিক নাম দিন!")
-        created = await _save_request_and_alert_all_admins(tu["id"], tu.get("first_name", "User"), t)
-        return {"ok": True, "duplicate": not created}
+        created, sent_cnt = await _save_request_and_alert_all_admins(
+            tu["id"],
+            tu.get("first_name") or tu.get("username") or "User",
+            t
+        )
+        return {"ok": True, "duplicate": not created, "sent_admins": sent_cnt}
 
     @ctx.api_router.post("/ai_bot_master/redeem-promo")
     async def api_redeem_promo(request: Request):
@@ -1591,13 +1607,16 @@ def setup(ctx):
         if not rt:
             return await call.answer("⚠️ মেয়াদ শেষ! আবার মুভির নাম লিখুন।", show_alert=True)
         uid, uname = call.from_user.id, call.from_user.full_name or "User"
-        await _save_request_and_alert_all_admins(uid, uname, rt)
+        created, sent_cnt = await _save_request_and_alert_all_admins(uid, uname, rt)
         try:
             await call.message.edit_reply_markup(reply_markup=None)
         except Exception:
             pass
+        if not created:
+            await call.answer("✅ আপনার এই রিকোয়েস্টটি একটু আগেই পাঠানো হয়েছে!", show_alert=True)
+            return
         await call.message.answer(
-            f"✅ <b>আপনার রিকোয়েস্ট সকল এডমিনের কাছে পাঠানো হয়েছে!</b>\n\n🎬 মুভি: <b>{html.escape(rt)}</b>\n🔔 আপলোড হলেই বট আপনাকে জানাবে। ❤️",
+            f"✅ <b>আপনার রিকোয়েস্ট এডমিনদের ({sent_cnt} জন) কাছে পাঠানো হয়েছে!</b>\n\n🎬 মুভি: <b>{html.escape(rt)}</b>\n🔔 আপলোড হলেই বট আপনাকে জানাবে। ❤️",
             parse_mode="HTML"
         )
         await call.answer("✅ রিকোয়েস্ট পাঠানো হয়েছে!")
@@ -1971,12 +1990,18 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
               rb.onclick = async () => {
                 rb.disabled = true;
                 try {
-                  await VVPlugin.api("/api/p/ai_bot_master/quick-request", "POST", {
+                  const res = await VVPlugin.api("/api/p/ai_bot_master/quick-request", "POST", {
                     initData: window.Telegram.WebApp.initData,
                     title: c.query
                   });
-                  rb.innerText = "✅ সকল এডমিনের কাছে রিকোয়েস্ট পাঠানো হয়েছে!";
-                  VVPlugin.showToast("রিকোয়েস্ট পাঠানো হয়েছে!", "success");
+                  const cnt = Number(res.sent_admins || 0);
+                  rb.innerText = cnt > 0
+                    ? "✅ " + cnt + " জন এডমিনের কাছে রিকোয়েস্ট গেছে!"
+                    : "✅ রিকোয়েস্ট লিস্টে সেভ হয়েছে!";
+                  VVPlugin.showToast(
+                    cnt > 0 ? (cnt + " জন এডমিনের কাছে রিকোয়েস্ট পাঠানো হয়েছে!") : "রিকোয়েস্ট পাঠানো হয়েছে!",
+                    "success"
+                  );
                 } catch (e) {
                   VVPlugin.showToast(e.message, "error");
                   rb.disabled = false;
@@ -2494,7 +2519,7 @@ async def on_startup(ctx):
             async def wrapped_req(**values):
                 res = await orig_req(**values)
                 try:
-                    req_obj = values.get("request")
+                    req_obj = next((v for v in values.values() if isinstance(v, Request)), None)
                     if req_obj is not None:
                         b = await req_obj.json()
                         title = str(b.get("title") or "").strip()
@@ -2502,11 +2527,12 @@ async def on_startup(ctx):
                         if title:
                             all_adms = await ctx.users_col.find({"is_admin": True}, {"user_id": 1}).to_list(100)
                             ctx_set = {int(x) for x in (ctx.ADMIN_IDS or [])}
+                            bot_obj = ctx.bot or main_ns.get("bot")
                             for d in all_adms:
                                 aid = int(d.get("user_id") or 0)
-                                if aid and aid not in ctx_set:
+                                if aid and aid not in ctx_set and bot_obj:
                                     try:
-                                        await ctx.bot.send_message(aid, f"📩 <b>নতুন মুভি রিকোয়েস্ট:</b>\n👤 {html.escape(tu.get('first_name', 'User'))}\n🎬 <b>{html.escape(title)}</b>", parse_mode="HTML")
+                                        await bot_obj.send_message(aid, f"📩 <b>নতুন মুভি রিকোয়েস্ট:</b>\n👤 {html.escape(tu.get('first_name', 'User'))}\n🎬 <b>{html.escape(title)}</b>", parse_mode="HTML")
                                     except Exception:
                                         pass
                 except Exception:
