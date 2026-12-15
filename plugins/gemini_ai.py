@@ -3,6 +3,8 @@ import html
 import json
 import time
 import asyncio
+from urllib.parse import urlparse
+from datetime import datetime, timezone
 from collections import defaultdict, deque
 import httpx
 from aiogram import types, F
@@ -13,9 +15,9 @@ from aiogram.exceptions import TelegramBadRequest
 
 PLUGIN_META = {
     "id": "gemini_ai",
-    "name": "✨ Google Gemini AI (Live Stream + Smart DB + Inbox)",
-    "version": "3.0",
-    "description": "অটো-টোন লাইভ স্ট্রিমিং, পাওয়ারফুল মুভি/সিরিজ DB সার্চ, চ্যাটবক্স স্ক্রল ফিক্স ও বটের ইনবক্সে পার্সোনাল চ্যাট (Groq ব্যাকআপসহ)।",
+    "name": "✨ Google Gemini AI (Strict DB + Live Stream + Inbox)",
+    "version": "3.1",
+    "description": "১০০% নিজস্ব ডাটাবেজ-লকড AI (বাইরের কোনো লিংক দেবে না), লাইভ স্ট্রিমিং, স্ক্রল ফিক্স ও অটো রিকোয়েস্ট বাটন।",
     "default_enabled": True,
     "ui_slot": "home_bottom",
     "config_schema": [
@@ -35,27 +37,39 @@ _DEAD_MODELS = set()
 _AI_STATS = {"gemini_ok": 0, "groq_ok": 0, "last_provider": "-", "last_ms": 0}
 _BOT_INFO = {"username": ""}
 
-# চ্যাটবক্স লাইভ স্ট্রিমিং ড্রাফট স্টেট
 _LIVE_CHAT_DRAFT = {"active": False, "text": "", "name": "", "avatar": "", "updated_at": 0.0}
-
-# বটের ইনবক্সের পার-ইউজার মেমোরি, কুলডাউন ও ডেইলি লিমিট
 _INBOX_HISTORIES = defaultdict(lambda: deque(maxlen=16))
 _INBOX_LAST_TS = {}
 _INBOX_DAILY_COUNT = {}
 
 _BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+
+# বাংলা + বাংলিশ সাধারণ প্রশ্ন/কথাবার্তার শব্দ যা মুভির নাম নয়
 _MEDIA_STOP = {
-    "movie", "movies", "series", "web", "webseries", "video", "full", "hd", "fhd", "4k",
+    "movie", "movies", "series", "web", "webseries", "video", "videos", "full", "hd", "fhd", "4k",
     "link", "links", "watch", "download", "please", "plz", "pls", "vai", "bhai", "bro",
     "apu", "jan", "sona", "baby", "new", "latest", "best", "good", "ekta", "akta", "kono",
     "dao", "den", "din", "de", "deba", "diba", "ache", "ase", "nai", "lagbe", "chai", "kothay",
-    "মুভি", "ছবি", "সিরিজ", "ওয়েব", "নাটক", "ভিডিও", "লিংক", "দাও", "দিন", "দেন", "দে",
-    "আছে", "নাই", "লাগবে", "চাই", "একটা", "কোনো", "ভালো", "নতুন", "দেখবো", "প্লিজ", "ভাই", "জান"
+    "tomader", "amader", "tomar", "amar", "apnader", "apnar", "database", "databases", "server",
+    "app", "bot", "list", "catalog", "collection", "available", "all", "show", "tell", "give",
+    "kiki", "ki", "kon", "kota", "koto", "gulo", "gula", "er", "ta", "ti", "te", "e", "o",
+    "মুভি", "মুভিগুলো", "ছবি", "সিরিজ", "ওয়েব", "নাটক", "ভিডিও", "লিংক", "দাও", "দিন", "দেন", "দে",
+    "আছে", "নাই", "থাকলে", "লাগবে", "চাই", "একটা", "কোনো", "ভালো", "নতুন", "দেখবো", "দেখব", "প্লিজ",
+    "ভাই", "জান", "তোমাদের", "আমাদের", "তোমার", "আমার", "আপনাদের", "ডাটাবেস", "ডাটাবেজ", "ডাটাবেসে",
+    "ডাটাবেজে", "ডাটা", "সার্ভার", "সার্ভারে", "অ্যাপ", "অ্যাপে", "বট", "বটে", "কি", "কী", "কোন",
+    "কতগুলো", "সব", "সবগুলো", "লিস্ট", "তালিকা", "দেখাও", "বলো", "বলেন", "জানাও", "খুঁজে", "খুঁজছি"
 }
+
 _MEDIA_INTENT_RE = re.compile(
-    r"(?i)(?:#\d+|\b(?:movie|series|season|episode|ep\s*\d+|bangla|hindi|south|hollywood|korean|tamil|thriller|horror|romantic|comedy|action|link|watch|download|search|find|suggest)\b|"
-    r"মুভি|ছবি|সিরিজ|নাটক|হিন্দি|বাংলা|সাউথ|হলিউড|কোরিয়ান|থ্রিলার|হরর|কমেডি|অ্যাকশন|লিংক|ডাউনলোড|দেখব|খুঁজ)"
+    r"(?i)(?:#\d+|\b(?:movie|movies|series|season|episode|ep\s*\d+|bangla|hindi|south|hollywood|korean|tamil|thriller|horror|romantic|comedy|action|link|watch|download|search|find|suggest|database|server|list|catalog|collection)\b|"
+    r"মুভি|ছবি|সিরিজ|নাটক|হিন্দি|বাংলা|সাউথ|হলিউড|কোরিয়ান|থ্রিলার|হরর|কমেডি|অ্যাকশন|লিংক|ডাউনলোড|দেখব|খুঁজ|ডাটাবেস|ডাটাবেজ|সার্ভার|লিস্ট|তালিকা|কালেকশন)"
 )
+
+_CATALOG_LIST_RE = re.compile(
+    r"(?i)(?:কি\s*কি|কী\s*কী|কোন\s*কোন|সব\s*মুভি|সবগুলো|লিস্ট|তালিকা|ডাটাবেসে\s*কি|ডাটাবেজে\s*কি|সার্ভারে\s*কি|"
+    r"\b(?:ki\s*ki|kon\s*kon|all\s*movies|movie\s*list|series\s*list|catalog|collection|what\s+movies|which\s+movies)\b)"
+)
+
 _BN_QUERY_ALIASES = {
     "বাংলা": "bangla", "কলকাতা": "bangla", "হইচই": "hoichoi", "চরকি": "chorki",
     "হিন্দি": "hindi", "বলিউড": "hindi", "সাউথ": "south", "তামিল": "tamil",
@@ -84,6 +98,71 @@ def _clean_err_text(raw_text: str) -> str:
     return txt[:180]
 
 
+def _strip_unauthorized_urls(text: str, bot_username: str = "", mini_app_url: str = "") -> str:
+    """
+    AI উত্তর থেকে আমাদের নিজস্ব বট/মিনি-অ্যাপ ছাড়া বাইরের যেকোনো ওয়েবসাইটের URL বা ডোমেইন সম্পূর্ণ ব্লক করে।
+    """
+    if not text:
+        return ""
+
+    allowed_hosts = set()
+    if mini_app_url:
+        try:
+            h = (urlparse(mini_app_url).hostname or "").lower()
+            if h:
+                allowed_hosts.add(h)
+        except Exception:
+            pass
+    bot_u = (bot_username or "").strip().lstrip("@").lower()
+
+    def _is_allowed_url(u: str) -> bool:
+        ul = u.lower()
+        if bot_u and (f"t.me/{bot_u}" in ul or f"telegram.me/{bot_u}" in ul):
+            return True
+        try:
+            host = (urlparse(u).hostname or "").lower()
+            if host and host in allowed_hosts:
+                return True
+        except Exception:
+            pass
+        return False
+
+    # Markdown links [label](url)
+    def _rep_md(m):
+        lbl, url = m.group(1), m.group(2)
+        return m.group(0) if _is_allowed_url(url) else lbl
+
+    out = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", _rep_md, text)
+
+    # Raw URLs
+    def _rep_url(m):
+        url = m.group(0)
+        return url if _is_allowed_url(url) else ""
+
+    out = re.sub(r"https?://[^\s<>)\"'\]]+", _rep_url, out)
+
+    # Bare third-party domains (e.g., mlwbd.com, vegamovies.nl, google.com)
+    def _rep_domain(m):
+        dom = m.group(0)
+        dl = dom.lower()
+        if dl.startswith("t.me/") and bot_u and f"t.me/{bot_u}" in dl:
+            return dom
+        host_part = dl.split("/")[0]
+        if host_part in allowed_hosts:
+            return dom
+        return ""
+
+    out = re.sub(
+        r"\b(?:www\.)?[a-z0-9-]{2,}\.(?:com|net|org|xyz|site|info|online|club|vip|in|cc|me|tv|io|live|top|pw|pro|link|click|fun|mov|film|hd)\b(?:/[^\s<>)\"'\]]*)?",
+        _rep_domain,
+        out,
+        flags=re.I
+    )
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    return out.strip()
+
+
 def _format_telegram_html(text: str) -> str:
     safe = html.escape(text or "")
     safe = re.sub(
@@ -96,7 +175,6 @@ def _format_telegram_html(text: str) -> str:
 
 
 def _is_utility_ai_call(sys_prompt: str, max_tokens: int, temperature: float) -> bool:
-    """smart_db_matcher বা search-suggest-এর মতো ইউটিলিটি কল আলাদা করে চেনে।"""
     sp = (sys_prompt or "").lower()
     if float(temperature) <= 0.25 or int(max_tokens) <= 120:
         return True
@@ -117,16 +195,19 @@ def _build_adaptive_system_prompt(base_prompt: str, bot_name: str, bot_style: st
     where_note = "টেলিগ্রাম বটের প্রাইভেট ইনবক্সে" if is_inbox else "অ্যাপের লাইভ চ্যাট বক্সে"
     style_line = f"- তোমার বেসিক স্টাইল: {bot_style}\n" if bot_style else ""
     rules = (
-        f"\n\n[SMART AUTO-TONE & DATABASE RULES]\n"
+        f"\n\n[STRICT DATABASE & AUTO-TONE RULES]\n"
         f"- তোমার নাম '{bot_name}'. তুমি {where_note} ইউজারদের সাথে স্বাভাবিক বাংলাদেশি বাংলায় কথা বলছো।\n"
         f"{style_line}"
-        f"- অটো-টোন (কোনো মেনু/মোড ছাড়াই): ইউজার যে সুরে ও ইমোশনে কথা বলবে, সাথে সাথে সেই মুড ধরে উত্তর দেবে:\n"
-        f"  • ইউজার রোমান্টিক/মিষ্টি/ফ্লার্টি কথা বললে তুমিও আন্তরিক, মিষ্টি, কেয়ারিং ও রোমান্টিক সুরে উত্তর দেবে।\n"
-        f"  • ইউজার মজা বা দুষ্টুমি করলে তুমিও প্রাণবন্ত ও ফানি উত্তর দেবে।\n"
-        f"  • ইউজার মুভি বা ওয়েব সিরিজ চাইলে হেল্পফুল ও স্মার্টভাবে আসল তথ্য দেবে।\n"
-        f"- লিংক দেওয়ার কঠোর নিয়ম: শুধু নিচের [AVAILABLE DATABASE MATCHES] অংশে থাকা আসল মুভি/সিরিজ ও লিংক দেবে। কখনোই নিজের মন থেকে ভুয়া লিংক বা কাল্পনিক টাইটেল বানাবে না।\n"
-        f"- কোনো মুভি শুধু [BACKUP CHANNEL INDEX]-এ থাকলে বলবে যে এটি চ্যানেল ইনডেক্সে আছে, অ্যাপে পেতে Request বাটন থেকে রিকোয়েস্ট করতে।\n"
-        f"- অযথা রচনা না লিখে প্রাণবন্ত, সংক্ষিপ্ত ও সুন্দর করে উত্তর দাও।"
+        f"- অটো-টোন (কোনো মেনু/মোড ছাড়াই): ইউজার যে সুরে কথা বলবে, সাথে সাথে সেই মুড ধরে উত্তর দেবে:\n"
+        f"  • রোমান্টিক/মিষ্টি কথা বললে আন্তরিক ও রোমান্টিক সুরে,\n"
+        f"  • ফানি/মজা করলে প্রাণবন্ত ও দুষ্টুমি সুরে,\n"
+        f"  • মুভি বা ওয়েব সিরিজ চাইলে স্মার্ট ও হেল্পফুল সুরে উত্তর দেবে।\n"
+        f"- কঠোর ডাটাবেজ নিয়ম (অবশ্যই মানতে হবে):\n"
+        f"  1) তুমি শুধুমাত্র আমাদের এই নিজস্ব অ্যাপের ডাটাবেজই পড়তে পারো। নিচের [DATABASE RESULT] অংশে যে মুভি/সিরিজ ও লিংক দেওয়া আছে, শুধু সেগুলোই শেয়ার করবে।\n"
+        f"  2) কখনোই কোনো বাইরের ওয়েবসাইট (যেমন MLWBD, MovieDrive, Vegamovies, Google, YouTube বা অন্য কোনো সাইট/লিংক)-এর নাম বা লিংক দেবে না! কখনোই 'অন্য সাইট থেকে দেখুন' বলবে না।\n"
+        f"  3) যদি কোনো মুভি [DATABASE RESULT: NOT FOUND] হয় (আমাদের ডাটাবেজে না থাকে), তবে পরিষ্কার বলবে যে মুভিটি এখনো আমাদের ডাটাবেজে যুক্ত হয়নি, এবং রিকোয়েস্ট করতে বলবে যাতে অ্যাডমিন আপলোড করলে সাথে সাথে নোটিফিকেশন পায়।\n"
+        f"  4) যদি মুভিটি শুধু [BACKUP CHANNEL INDEX]-এ থাকে, তবে বলবে যে ফাইলটি ব্যাকআপ চ্যানেলে পাওয়া গেছে, এখনো অ্যাপে পাবলিশ হয়নি—রিকোয়েস্ট পাঠালে অ্যাডমিন দ্রুত অ্যাপে দিয়ে দেবেন।\n"
+        f"- উত্তর অযথা লম্বা না করে প্রাণবন্ত, স্পষ্ট ও সুন্দর রাখো।"
     )
     parts = [p.strip() for p in (base_prompt, rules, extra_rules) if p and p.strip()]
     if db_context and db_context.strip():
@@ -136,21 +217,51 @@ def _build_adaptive_system_prompt(base_prompt: str, bot_name: str, bot_style: st
 
 async def _smart_search_catalog(db, mini_app_url: str, bot_username: str, query_text: str, extra_english_hint: str = "") -> tuple:
     """
-    MongoDB-এর `videos` এবং `channel_index` থেকে বাংলা/বাংলিশ/সিরিয়াল নম্বর অনুযায়ী
-    সবচেয়ে প্রাসঙ্গিক মুভি ও ওয়েব সিরিজ খুঁজে আনে।
-    Returns: (context_text_for_ai, matched_published_items_list)
+    MongoDB-এর `videos` ও `channel_index` থেকে:
+    - "কি কি মুভি আছে" জাতীয় প্রশ্নে মোট সংখ্যা, ক্যাটাগরি ও আসল মুভি লিস্ট দেয়।
+    - নির্দিষ্ট মুভি চাইলে নিখুঁত সার্চ করে, না পেলে NOT FOUND + index-এ আছে কিনা জানায়।
+    Returns: (context_text_for_ai, matched_published_items, is_specific_missing, backup_only_titles)
     """
     raw = f"{query_text} {extra_english_hint}".translate(_BN_DIGITS).strip()
     if not raw:
-        return "", []
+        return "", [], False, []
 
     videos_col = db["videos"]
     index_col = db["channel_index"]
+    base_filter = {"is_published": {"$ne": False}, "is_18": {"$ne": True}}
+
+    def _make_item(d: dict) -> dict:
+        vid_id = str(d["_id"])
+        title = str(d.get("title") or "Untitled").strip()
+        s_num = int(d.get("serial_num") or 0)
+        ctype = str(d.get("content_type") or "video")
+        cat_name = str(d.get("category_name") or "").strip()
+        parts = d.get("parts") or []
+        quals = list(dict.fromkeys(str(p.get("quality") or "").strip() for p in parts if p.get("quality")))
+        if bot_username:
+            link_url = f"https://t.me/{bot_username}?start=vid_{vid_id}"
+        elif mini_app_url:
+            sep = "&" if "?" in mini_app_url else "?"
+            link_url = f"{mini_app_url}{sep}vid={vid_id}"
+        else:
+            link_url = f"?vid={vid_id}"
+        webapp_url = f"{mini_app_url}{'&' if '?' in mini_app_url else '?'}vid={vid_id}" if mini_app_url else ""
+        return {
+            "id": vid_id,
+            "serial_num": s_num,
+            "title": title,
+            "content_type": ctype,
+            "cat_name": cat_name,
+            "quals": quals,
+            "parts_count": len(parts),
+            "link": link_url,
+            "webapp_url": webapp_url
+        }
+
+    # ১) সিরিয়াল নম্বর (#45) দিয়ে সরাসরি খোঁজা
+    m_num = re.search(r"#(\d{1,5})\b|\b(\d{1,5})\s*(?:নম্বর|নাম্বার|no|number)\b", raw, flags=re.I)
     matched_videos = []
     seen_ids = set()
-
-    # ১) সরাসরি #সিরিয়াল নম্বর দিয়ে খোঁজা (যেমন: #45 বা 45 number movie)
-    m_num = re.search(r"#(\d{1,5})\b|\b(\d{1,5})\s*(?:নম্বর|নাম্বার|no|number)\b", raw, flags=re.I)
     if m_num:
         s_num = int(m_num.group(1) or m_num.group(2))
         doc = await videos_col.find_one({"serial_num": s_num, "is_published": {"$ne": False}})
@@ -158,7 +269,7 @@ async def _smart_search_catalog(db, mini_app_url: str, bot_username: str, query_
             seen_ids.add(str(doc["_id"]))
             matched_videos.append(doc)
 
-    # ২) কিওয়ার্ড ও বাংলা->ইংরেজি অ্যালিয়াস প্রসেসিং
+    # ২) কিওয়ার্ড বের করা (ফিলার/প্রশ্নবোধক শব্দ বাদ দিয়ে)
     norm = re.sub(r"[^\w\u0980-\u09FF\s]", " ", raw.lower())
     tokens = []
     for tok in norm.split():
@@ -168,9 +279,41 @@ async def _smart_search_catalog(db, mini_app_url: str, bot_username: str, query_
         if mapped not in tokens:
             tokens.append(mapped)
 
-    base_filter = {"is_published": {"$ne": False}, "is_18": {"$ne": True}}
+    # ৩) ক্যাটালগ / লিস্ট প্রশ্ন ("তোমাদের ডাটাবেসে কি কি মুভি আছে?")
+    is_catalog_q = bool(_CATALOG_LIST_RE.search(raw)) or (not tokens and bool(_MEDIA_INTENT_RE.search(raw)))
+    if is_catalog_q and not tokens:
+        try:
+            total_cnt = await videos_col.count_documents(base_filter)
+            movie_cnt = await videos_col.count_documents({**base_filter, "content_type": "movie"})
+            series_cnt = await videos_col.count_documents({**base_filter, "content_type": "series"})
+            idx_cnt = await index_col.count_documents({})
 
-    # ৩) সব কিওয়ার্ড মিলে (AND) অথবা যেকোনো কিওয়ার্ডে (OR) স্কোরিং সার্চ
+            q_f = dict(base_filter)
+            if re.search(r"(?i)\bseries\b|সিরিজ|নাটক", raw):
+                q_f["content_type"] = "series"
+            elif re.search(r"(?i)\bmovie\b|মুভি|ছবি", raw):
+                q_f["content_type"] = "movie"
+
+            latest_docs = await videos_col.find(q_f).sort("created_at", -1).limit(8).to_list(8)
+            items = [_make_item(d) for d in latest_docs]
+            lines = [
+                f"- #{it['serial_num']:02d} {it['title']} [{it['content_type'].upper()}"
+                + (f" | {it['cat_name']}" if it['cat_name'] else "")
+                + (f" | {', '.join(it['quals'])}" if it['quals'] else "")
+                + f"] => Link: {it['link']}"
+                for it in items
+            ]
+            cat_ctx = (
+                f"[DATABASE CATALOG SUMMARY]\n"
+                f"আমাদের নিজস্ব ডাটাবেজে মোট প্রকাশিত কনটেন্ট: {total_cnt}টি (মুভি: {movie_cnt}টি, ওয়েব সিরিজ: {series_cnt}টি) এবং ব্যাকআপ চ্যানেল ইনডেক্সে মোট {idx_cnt}টি ফাইল রয়েছে।\n"
+                f"নিচে আমাদের ডাটাবেজের সর্বশেষ কিছু মুভি ও সিরিজের আসল তালিকা ও লিংক দেওয়া হলো (শুধু এগুলোই দেখাও):\n"
+                + ("\n".join(lines) if lines else "এখনো কোনো কনটেন্ট পাবলিশ হয়নি।")
+            )
+            return cat_ctx, items, False, []
+        except Exception:
+            pass
+
+    # ৪) নির্দিষ্ট টাইটেল/ক্যাটাগরি দিয়ে সার্চ
     if tokens:
         and_conds = [{
             "$or": [
@@ -195,7 +338,7 @@ async def _smart_search_catalog(db, mini_app_url: str, bot_username: str, query_
                 or_conds.append({"title": {"$regex": re.escape(t), "$options": "i"}})
                 or_conds.append({"category_name": {"$regex": re.escape(t), "$options": "i"}})
             try:
-                more_docs = await videos_col.find({**base_filter, "$or": or_conds}).sort("views", -1).limit(10).to_list(10)
+                more_docs = await videos_col.find({**base_filter, "$or": or_conds}).sort("views", -1).limit(8).to_list(8)
                 for d in more_docs:
                     sid = str(d["_id"])
                     if sid not in seen_ids:
@@ -204,91 +347,72 @@ async def _smart_search_catalog(db, mini_app_url: str, bot_username: str, query_
             except Exception:
                 pass
 
-    # ৪) কোনো বিশেষ টাইটেল না বলে শুধু "ভালো/নতুন মুভি/সিরিজ দাও" বললে লেটেস্ট + ট্রেন্ডিং দেখানো
-    if not matched_videos and _MEDIA_INTENT_RE.search(raw):
-        q_filter = dict(base_filter)
-        if re.search(r"(?i)\bseries\b|সিরিজ|নাটক", raw):
-            q_filter["content_type"] = "series"
-        elif re.search(r"(?i)\bmovie\b|মুভি|ছবি", raw):
-            q_filter["content_type"] = "movie"
-        try:
-            matched_videos = await videos_col.find(q_filter).sort("created_at", -1).limit(6).to_list(6)
-        except Exception:
-            matched_videos = []
-
     matched_videos = matched_videos[:6]
-    structured_items = []
-    ctx_lines = []
+    structured_items = [_make_item(d) for d in matched_videos]
+    ctx_lines = [
+        f"- #{it['serial_num']:02d} {it['title']} [{it['content_type'].upper()}"
+        + (f" | {it['cat_name']}" if it['cat_name'] else "")
+        + (f" | {', '.join(it['quals'])}" if it['quals'] else "")
+        + f" | Files: {it['parts_count']}] => Link: {it['link']}"
+        for it in structured_items
+    ]
 
-    for d in matched_videos:
-        vid_id = str(d["_id"])
-        title = str(d.get("title") or "Untitled").strip()
-        s_num = int(d.get("serial_num") or 0)
-        ctype = str(d.get("content_type") or "video")
-        cat_name = str(d.get("category_name") or "").strip()
-        parts = d.get("parts") or []
-        quals = list(dict.fromkeys(str(p.get("quality") or "").strip() for p in parts if p.get("quality")))
-
-        if bot_username:
-            link_url = f"https://t.me/{bot_username}?start=vid_{vid_id}"
-        elif mini_app_url:
-            sep = "&" if "?" in mini_app_url else "?"
-            link_url = f"{mini_app_url}{sep}vid={vid_id}"
-        else:
-            link_url = f"?vid={vid_id}"
-
-        webapp_url = f"{mini_app_url}{'&' if '?' in mini_app_url else '?'}vid={vid_id}" if mini_app_url else ""
-
-        structured_items.append({
-            "id": vid_id,
-            "serial_num": s_num,
-            "title": title,
-            "content_type": ctype,
-            "link": link_url,
-            "webapp_url": webapp_url
-        })
-        q_txt = f" | Qualities: {', '.join(quals)}" if quals else ""
-        c_txt = f" | Cat: {cat_name}" if cat_name else ""
-        ctx_lines.append(
-            f"- #{s_num:02d} {title} [{ctype.upper()}{c_txt}{q_txt} | Files: {len(parts)}] => Link: {link_url}"
-        )
-
-    # ৫) published-এ কম পাওয়া গেলে channel_index চেক (যাতে AI জানাতে পারে ব্যাকআপ চ্যানেলে আছে কি না)
+    # ৫) অ্যাপে না পাওয়া গেলে channel_index-এ খোঁজা
+    backup_titles = []
     idx_lines = []
-    if len(matched_videos) < 2 and tokens:
+    if not structured_items and tokens:
         try:
             idx_and = [{"search_text": {"$regex": re.escape(t), "$options": "i"}} for t in tokens[:3]]
             idx_docs = await index_col.find({"$and": idx_and}).limit(5).to_list(5)
-            seen_idx_t = set()
+            seen_ix = set()
             for ix in idx_docs:
                 ct = str(ix.get("clean_title") or ix.get("display_name") or "").strip()
-                if not ct or ct.lower() in seen_idx_t:
+                if not ct or ct.lower() in seen_ix:
                     continue
-                seen_idx_t.add(ct.lower())
+                seen_ix.add(ct.lower())
+                backup_titles.append(ct)
                 lb = str(ix.get("lang_badge") or "").strip()
                 ql = str(ix.get("quality") or "").strip()
-                idx_lines.append(f"- {ct} ({ql} {lb}) [শুধু চ্যানেল ইনডেক্সে আছে, এখনো অ্যাপে পাবলিশ হয়নি]")
+                idx_lines.append(f"- {ct} ({ql} {lb}) [ব্যাকআপ চ্যানেল ইনডেক্সে আছে, এখনো অ্যাপে আসেনি]")
         except Exception:
             pass
 
-    out_sections = []
-    if ctx_lines:
-        out_sections.append("[AVAILABLE DATABASE MATCHES - অ্যাপে সরাসরি দেখার জন্য]\n" + "\n".join(ctx_lines))
+    if structured_items:
+        return "[DATABASE RESULT - অ্যাপে সরাসরি দেখার জন্য]\n" + "\n".join(ctx_lines), structured_items, False, backup_titles
+
     if idx_lines:
-        out_sections.append("[BACKUP CHANNEL INDEX - এখনো অ্যাপে আসেনি]\n" + "\n".join(idx_lines))
+        ctx_txt = (
+            "[DATABASE RESULT: NOT PUBLISHED YET]\n"
+            "ইউজার যে মুভি/সিরিজটি চেয়েছে তা এখনো অ্যাপে পাবলিশ হয়নি, তবে আমাদের [BACKUP CHANNEL INDEX]-এ ফাইল পাওয়া গেছে:\n"
+            + "\n".join(idx_lines)
+            + "\nইউজারকে জানাও এটি ব্যাকআপ চ্যানেলে পাওয়া গেছে, রিকোয়েস্ট পাঠালে অ্যাডমিন দ্রুত অ্যাপে আপলোড করে দেবেন।"
+        )
+        return ctx_txt, [], True, backup_titles
 
-    return "\n\n".join(out_sections), structured_items
+    # কিছুই না পাওয়া গেলে এবং মুভি খোঁজার ইন্টেন্ট থাকলে স্পষ্ট NOT FOUND জানানো
+    if tokens and (_MEDIA_INTENT_RE.search(raw) or extra_english_hint):
+        not_found_ctx = (
+            "[DATABASE RESULT: NOT FOUND]\n"
+            "ইউজার যে মুভি/সিরিজটি খুঁজেছে তা আমাদের অ্যাপের ডাটাবেজ বা ব্যাকআপ চ্যানেল ইনডেক্সে কোথাও পাওয়া যায়নি।\n"
+            "কঠোরভাবে মনে রাখো: কোনো বাইরের ওয়েবসাইটের নাম বা লিংক দেবে না! ইউজারকে বিনয়ের সাথে জানাও যে এটি এখনো আমাদের ডাটাবেজে নেই এবং রিকোয়েস্ট করতে বলো।"
+        )
+        return not_found_ctx, [], True, []
+
+    return "", [], False, []
 
 
-async def _translate_media_query_if_needed(keys: list, preferred_model: str, orig_groq_keys: list, orig_call_groq, user_text: str) -> str:
-    """বাংলা বা ভুল বানানের মুভি নাম হলে দ্রুত ইংরেজি কী-ওয়ার্ড বের করে।"""
+async def _extract_movie_title_for_search(keys: list, preferred_model: str, orig_groq_keys: list, orig_call_groq, user_text: str) -> str:
+    """ইউজারের মেসেজ থেকে সম্ভাব্য মুভি/সিরিজের ইংরেজি নাম বের করে (না থাকলে NONE)।"""
     if not user_text or len(user_text) < 2:
         return ""
     if not (re.search(r"[\u0980-\u09FF]", user_text) or _MEDIA_INTENT_RE.search(user_text)):
         return ""
+    if _CATALOG_LIST_RE.search(user_text):
+        return ""
     prompt = (
-        "Extract ONLY the movie/web-series English title or genre keywords from this message for database search "
-        "(maximum 4 words, no punctuation, no explanation). If no movie/series is mentioned, reply: NONE"
+        "Extract ONLY the exact movie or web-series title in English from this user message "
+        "(maximum 5 words, no year unless essential, no punctuation, no explanation). "
+        "If the user is NOT asking for a specific movie/series title, reply exactly: NONE"
     )
     msgs = [{"role": "user", "content": user_text}]
     res_txt = ""
@@ -297,7 +421,7 @@ async def _translate_media_query_if_needed(keys: list, preferred_model: str, ori
     elif orig_groq_keys and orig_call_groq:
         res_txt, _, _ = await orig_call_groq(orig_groq_keys, prompt, msgs, max_tokens=20, temperature=0.0)
     clean = re.sub(r"[\"'`.\n]+", " ", (res_txt or "")).strip()
-    if not clean or clean.upper() == "NONE" or len(clean) > 60:
+    if not clean or clean.upper() == "NONE" or len(clean) > 65:
         return ""
     return clean
 
@@ -444,7 +568,6 @@ async def _call_gemini_api(keys: list, preferred_model: str, sys_prompt: str, hi
 
 
 async def _stream_gemini_api(keys: list, preferred_model: str, sys_prompt: str, history_msgs: list, max_tokens: int, temperature: float):
-    """Gemini SSE লাইভ স্ট্রিমিং: শব্দগুলো তৈরি হওয়ার সাথে সাথেই ইয়েল্ড করে।"""
     contents = _build_gemini_contents(history_msgs)
     n_keys = len(keys)
     start_idx = _KEY_IDX["i"] % n_keys
@@ -521,6 +644,7 @@ async def _stream_gemini_api(keys: list, preferred_model: str, sys_prompt: str, 
 def setup(ctx):
     main_ns = ctx.verify_telegram_init_data.__globals__
     db = ctx.users_col.database
+    requests_col = db["video_requests"]
     orig_call_groq = main_ns.get("call_groq_chat")
     orig_get_cached_settings = main_ns.get("get_cached_settings")
     ai_state = main_ns.get("AI_STATE", {})
@@ -552,7 +676,7 @@ def setup(ctx):
         real_groq_keys = [k for k in (keys or []) if k and k != "__gemini_fallback__"]
         pref_mdl = str(p_cfg.get("preferred_model") or "gemini-2.5-flash").strip()
 
-        # ১) ইউটিলিটি কল (যেমন smart_db_matcher-এর বানান ঠিক করা বা search-suggest) হলে নরমালভাবে চালাও
+        # ১) ইউটিলিটি কল (smart_db_matcher-এর বানান ঠিক করা / search-suggest)
         if _is_utility_ai_call(sys_prompt, max_tokens, temperature):
             if gem_keys:
                 txt, err, mdl = await _call_gemini_api(gem_keys, pref_mdl, sys_prompt, history_msgs, max_tokens, temperature)
@@ -566,7 +690,7 @@ def setup(ctx):
                 return await orig_call_groq(real_groq_keys, sys_prompt, history_msgs, max_tokens=max_tokens, temperature=temperature)
             return "", "No API key", ""
 
-        # ২) কনভার্সেশনাল চ্যাটবক্স কল -> অটো-টোন + পাওয়ারফুল DB সার্চ + লাইভ স্ট্রিমিং ড্রাফট!
+        # ২) চ্যাটবক্স কনভার্সেশনাল কল
         cfg = await ctx.get_settings()
         bot_name = (cfg.get("ai_bot_name") or "তানহা").strip()
         bot_style = (cfg.get("ai_bot_style") or "").strip()
@@ -575,16 +699,28 @@ def setup(ctx):
 
         last_user_txt = _extract_last_user_text(history_msgs)
         bot_uname = await _get_bot_username()
-        db_ctx, _ = await _smart_search_catalog(db, ctx.mini_app_url or "", bot_uname, last_user_txt)
+        db_ctx, matched_items, is_missing, backup_titles = await _smart_search_catalog(
+            db, ctx.mini_app_url or "", bot_uname, last_user_txt
+        )
 
-        if not db_ctx and last_user_txt and (re.search(r"[\u0980-\u09FF]", last_user_txt) or _MEDIA_INTENT_RE.search(last_user_txt)):
-            hint_q = await _translate_media_query_if_needed(gem_keys, pref_mdl, real_groq_keys, orig_call_groq, last_user_txt)
-            if hint_q:
-                db_ctx, _ = await _smart_search_catalog(db, ctx.mini_app_url or "", bot_uname, last_user_txt, extra_english_hint=hint_q)
+        extracted_title = ""
+        if not matched_items and not _CATALOG_LIST_RE.search(last_user_txt):
+            extracted_title = await _extract_movie_title_for_search(gem_keys, pref_mdl, real_groq_keys, orig_call_groq, last_user_txt)
+            if extracted_title:
+                db_ctx, matched_items, is_missing, backup_titles = await _smart_search_catalog(
+                    db, ctx.mini_app_url or "", bot_uname, last_user_txt, extra_english_hint=extracted_title
+                )
 
         enhanced_prompt = _build_adaptive_system_prompt(
             sys_prompt, bot_name, bot_style=bot_style, extra_rules=extra_rules, db_context=db_ctx, is_inbox=False
         )
+
+        # রিকোয়েস্ট ট্যাগ (যদি মুভি না পাওয়া যায় এবং নির্দিষ্ট নাম বোঝা যায়)
+        req_tag = ""
+        if is_missing and not matched_items:
+            sug_req = (backup_titles[0] if backup_titles else extracted_title).strip()
+            if sug_req:
+                req_tag = f"\n[[REQ:{sug_req[:60]}]]"
 
         if gem_keys:
             _LIVE_CHAT_DRAFT.update({
@@ -600,9 +736,10 @@ def setup(ctx):
                     gem_keys, pref_mdl, enhanced_prompt, history_msgs, max(int(max_tokens), 500), temperature
                 ):
                     if partial:
-                        final_txt = partial
+                        clean_p = _strip_unauthorized_urls(partial, bot_uname, ctx.mini_app_url or "")
+                        final_txt = clean_p
                         used_mdl = mdl
-                        _LIVE_CHAT_DRAFT["text"] = partial
+                        _LIVE_CHAT_DRAFT["text"] = clean_p
                         _LIVE_CHAT_DRAFT["updated_at"] = time.time()
                     if err:
                         last_err = err
@@ -615,7 +752,7 @@ def setup(ctx):
                 _AI_STATS["last_provider"] = f"Gemini Live ({used_mdl})"
                 if isinstance(ai_state, dict):
                     ai_state["last_error"] = ""
-                return final_txt, "", used_mdl
+                return final_txt + req_tag, "", used_mdl
 
             if isinstance(ai_state, dict):
                 ai_state["last_error"] = f"Gemini: {last_err}"
@@ -628,6 +765,7 @@ def setup(ctx):
             if txt:
                 _AI_STATS["groq_ok"] += 1
                 _AI_STATS["last_provider"] = f"Groq ({mdl})"
+                txt = _strip_unauthorized_urls(txt, bot_uname, ctx.mini_app_url or "") + req_tag
             return txt, err, mdl
         return "", "কোনো কার্যকর Gemini বা Groq API Key পাওয়া যায়নি!", ""
 
@@ -636,11 +774,9 @@ def setup(ctx):
     if callable(orig_call_groq):
         main_ns["call_groq_chat"] = smart_call_ai
 
-    # ---------------- চ্যাটবক্স লাইভ টাইপিং ড্রাফট API ----------------
     @ctx.api_router.get("/gemini_ai/live_draft")
     async def api_live_chat_draft():
         now = time.time()
-        # ১৫ সেকেন্ডের বেশি পুরোনো হলে অটো এক্সপায়ার
         if _LIVE_CHAT_DRAFT["active"] and (now - _LIVE_CHAT_DRAFT["updated_at"]) > 15:
             _LIVE_CHAT_DRAFT["active"] = False
         return {
@@ -650,7 +786,6 @@ def setup(ctx):
             "avatar": _LIVE_CHAT_DRAFT["avatar"] or ""
         }
 
-    # ---------------- অ্যাডমিন টেস্ট কমান্ড ----------------
     @ctx.bot_router.message(Command("testgemini"))
     async def cmd_test_gemini(message: types.Message):
         if message.from_user.id not in ctx.ADMIN_IDS:
@@ -690,6 +825,49 @@ def setup(ctx):
         else:
             groq_note = "\n\n🟢 <i>চিন্তা নেই: অটো Groq ব্যাকআপ চালু আছে, তাই চ্যাট বক্স ও ইনবক্স চলতেই থাকবে!</i>" if p_cfg.get("fallback_to_groq", True) else ""
             await message.reply(f"⚠️ <b>Gemini Status:</b>\n<code>{html.escape(err[:350])}</code>{stats_line}{groq_note}", parse_mode="HTML")
+
+    # ---------------- ইনবক্স থেকে ১-ক্লিক রিকোয়েস্ট সাবমিট (video_requests-এ সেভ) ----------------
+    @ctx.bot_router.callback_query(F.data.startswith("gem_req:"))
+    async def cb_gemini_submit_request(call: types.CallbackQuery):
+        req_key = call.data.split(":", 1)[1]
+        req_info = await ctx.get_data("gemini_ai", f"req_{req_key}")
+        if not isinstance(req_info, dict) or not req_info.get("title"):
+            await call.answer("⚠️ রিকোয়েস্টের সময়সীমা শেষ হয়ে গেছে! আবার নাম লিখুন।", show_alert=True)
+            return
+
+        title = str(req_info["title"]).strip()
+        uid = call.from_user.id
+        uname = (call.from_user.first_name or "User").strip()
+
+        # ডুপ্লিকেট রিকোয়েস্ট চেক
+        existing = await requests_col.find_one({
+            "user_id": uid,
+            "title": {"$regex": f"^{re.escape(title)}$", "$options": "i"}
+        })
+        if existing:
+            await call.answer("✅ আপনার এই রিকোয়েস্টটি ইতিমধ্যেই পাঠানো আছে!", show_alert=True)
+            return
+
+        await requests_col.insert_one({
+            "user_id": uid,
+            "name": uname,
+            "title": title,
+            "poster_url": "",
+            "tmdb_rating": 0,
+            "dbm_checked": False,
+            "created_at": datetime.now(timezone.utc)
+        })
+        await ctx.set_data("gemini_ai", f"req_{req_key}", {})
+        try:
+            await call.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await call.message.answer(
+            f"✅ <b>রিকোয়েস্ট পাঠানো হয়েছে!</b>\n\n🎬 <b>{html.escape(title)}</b>\n"
+            f"অ্যাডমিন এটি আপলোড করলেই বট আপনাকে সাথে সাথে জানিয়ে দেবে! ❤️",
+            parse_mode="HTML"
+        )
+        await call.answer("✅ রিকোয়েস্ট সফল!")
 
     # ---------------- বটের ইনবক্স (Private DM) লাইভ স্মার্ট চ্যাট ----------------
     @ctx.bot_router.message(StateFilter(None), F.chat.type == "private", F.text, ~F.text.startswith("/"))
@@ -733,13 +911,17 @@ def setup(ctx):
         pref_mdl = str(p_cfg.get("preferred_model") or "gemini-2.5-flash").strip()
         real_groq_keys = [k for k in (cfg.get("groq_api_keys") or []) if k and k != "__gemini_fallback__"]
 
-        # ১) মুভি/ওয়েব সিরিজ ডাটাবেজ সার্চ (বাংলা + বাংলিশ + সিরিয়াল)
         bot_uname = await _get_bot_username()
-        db_ctx, matched_items = await _smart_search_catalog(db, ctx.mini_app_url or "", bot_uname, user_text)
-        if not db_ctx and (re.search(r"[\u0980-\u09FF]", user_text) or _MEDIA_INTENT_RE.search(user_text)):
-            hint_q = await _translate_media_query_if_needed(gem_keys, pref_mdl, real_groq_keys, orig_call_groq, user_text)
-            if hint_q:
-                db_ctx, matched_items = await _smart_search_catalog(db, ctx.mini_app_url or "", bot_uname, user_text, extra_english_hint=hint_q)
+        db_ctx, matched_items, is_missing, backup_titles = await _smart_search_catalog(
+            db, ctx.mini_app_url or "", bot_uname, user_text
+        )
+        extracted_title = ""
+        if not matched_items and not _CATALOG_LIST_RE.search(user_text):
+            extracted_title = await _extract_movie_title_for_search(gem_keys, pref_mdl, real_groq_keys, orig_call_groq, user_text)
+            if extracted_title:
+                db_ctx, matched_items, is_missing, backup_titles = await _smart_search_catalog(
+                    db, ctx.mini_app_url or "", bot_uname, user_text, extra_english_hint=extracted_title
+                )
 
         base_prompt = f"You are '{bot_name}', talking privately with a user in Telegram inbox."
         sys_prompt = _build_adaptive_system_prompt(
@@ -751,7 +933,7 @@ def setup(ctx):
         hist.append({"role": "user", "content": f"[{user_name}]: {user_text}"})
         history_list = list(hist)
 
-        # matched_items থাকলে নিচে সরাসরি Watch Now ইনলাইন বাটন বানানো
+        # বাটন তৈরি: পাওয়া গেলে Watch Now, না পাওয়া গেলে 1-click Request বাটন!
         reply_kb = None
         if matched_items:
             kb_rows = []
@@ -762,22 +944,30 @@ def setup(ctx):
                 else:
                     kb_rows.append([InlineKeyboardButton(text=btn_lbl, url=it["link"])])
             reply_kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
+        elif is_missing:
+            req_title = (backup_titles[0] if backup_titles else extracted_title).strip()
+            if req_title:
+                req_key = f"{user_id}_{int(time.time() * 1000) % 1000000}"
+                await ctx.set_data("gemini_ai", f"req_{req_key}", {"title": req_title[:80], "user_id": user_id})
+                reply_kb = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text=f"📩 রিকোয়েস্ট পাঠান: {req_title[:28]}", callback_data=f"gem_req:{req_key}")]
+                ])
 
         sent_msg = None
         last_edit_ts = 0.0
         last_rendered = ""
         final_reply = ""
 
-        # ২) Gemini Live Streaming দিয়ে ইনবক্সে স্মুথ লাইভ রিপ্লাই
         if gem_keys:
             async for partial, is_done, mdl, err in _stream_gemini_api(
                 gem_keys, pref_mdl, sys_prompt, history_list, max_tokens=650, temperature=0.88
             ):
                 if partial:
-                    final_reply = partial
+                    clean_p = _strip_unauthorized_urls(partial, bot_uname, ctx.mini_app_url or "")
+                    final_reply = clean_p
                     now_ts = time.time()
-                    formatted = _format_telegram_html(partial)
-                    if sent_msg is None and (len(partial) >= 22 or is_done):
+                    formatted = _format_telegram_html(clean_p)
+                    if sent_msg is None and (len(clean_p) >= 22 or is_done):
                         try:
                             sent_msg = await message.reply(
                                 formatted,
@@ -807,11 +997,10 @@ def setup(ctx):
                 _AI_STATS["gemini_ok"] += 1
                 _AI_STATS["last_provider"] = "Gemini Inbox Live"
 
-        # ৩) Gemini ব্যর্থ হলে Groq ব্যাকআপ
         if not final_reply and p_cfg.get("fallback_to_groq", True) and real_groq_keys and orig_call_groq:
             txt, err, mdl = await orig_call_groq(real_groq_keys, sys_prompt, history_list, max_tokens=700, temperature=0.88)
             if txt:
-                final_reply = txt
+                final_reply = _strip_unauthorized_urls(txt, bot_uname, ctx.mini_app_url or "")
                 _AI_STATS["groq_ok"] += 1
                 _AI_STATS["last_provider"] = f"Groq Inbox ({mdl})"
 
@@ -831,10 +1020,6 @@ def setup(ctx):
 
 
 async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
-    """
-    index.html-এ হাত না দিয়েই VVPlugin দিয়ে চ্যাটবক্সের স্ক্রল বাগ ফিক্স,
-    সুন্দর ক্লিকেবল মুভি বাটন ও লাইভ টাইপিং স্ট্রিমিং যুক্ত করে।
-    """
     widget_script = r"""
     (function() {
       if (window.__geminiChatUpgraded) return;
@@ -843,13 +1028,28 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
       let plgMsgs = [];
       let plgRenderedSigs = new Map();
       let plgUserReadingOld = false;
-      let plgChatOpen = false;
       let plgDraftPoll = null;
       let plgUnreadBtn = null;
 
+      window.__plgQuickReqMovie = function(title) {
+        if (typeof openRequestModal === "function") {
+          openRequestModal();
+          setTimeout(function() {
+            const inp = document.getElementById("reqTitleInput");
+            if (inp) inp.value = title || "";
+          }, 80);
+        }
+      };
+
       function formatChatMessageRich(rawText) {
-        let s = VVPlugin.esc(rawText || "");
-        // Markdown লিংক [Title](url) -> ক্লিকেবল বাটন বা লিংক
+        let reqBtnsHtml = "";
+        let cleaned = String(rawText || "").replace(/\[\[REQ:([^\]]+)\]\]/g, function(_, title) {
+          const safeTitle = VVPlugin.esc(title.trim());
+          reqBtnsHtml += `<div class="mt-1.5"><button onclick="window.__plgQuickReqMovie('${safeTitle.replace(/'/g, "\\'")}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 text-white text-[11px] font-bold shadow active:scale-95 transition">📩 "${safeTitle}" রিকোয়েস্ট করুন</button></div>`;
+          return "";
+        }).trim();
+
+        let s = VVPlugin.esc(cleaned);
         s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function(_, label, url) {
           const vm = url.match(/(?:[?&]vid=|start=vid_)([a-f0-9]{24})/i);
           if (vm) {
@@ -857,7 +1057,6 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
           }
           return `<a href="${url}" target="_blank" class="text-cyan-300 underline font-semibold">${label}</a>`;
         });
-        // সাধারণ URL (যেমন https://t.me/bot?start=vid_xxx বা ?vid=xxx)
         s = s.replace(/(^|\s)(https?:\/\/[^\s<]+)/g, function(_, pre, url) {
           const vm = url.match(/(?:[?&]vid=|start=vid_)([a-f0-9]{24})/i);
           if (vm) {
@@ -865,10 +1064,9 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
           }
           return `${pre}<a href="${url}" target="_blank" class="text-cyan-300 underline break-all">${url}</a>`;
         });
-        // **bold** ও নিউলাইন সুন্দর ফরম্যাট
         s = s.replace(/\*\*([^\*\n]+)\*\*/g, '<b class="text-white font-bold">$1</b>');
         s = s.replace(/\n/g, "<br>");
-        return s;
+        return s + reqBtnsHtml;
       }
 
       function ensureUnreadPill(box) {
@@ -1006,7 +1204,7 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
         const rText = document.getElementById("chatReplyText");
         const rBar = document.getElementById("chatReplyBar");
         if (rName) rName.innerText = m.name || "User";
-        if (rText) rText.innerText = (m.text || "").slice(0, 70);
+        if (rText) rText.innerText = (m.text || "").replace(/\[\[REQ:[^\]]+\]\]/g, "").slice(0, 70);
         if (rBar) rBar.classList.remove("hidden");
         window.__plgChatReply = { name: m.name || "User", text: (m.text || "").slice(0, 70) };
         const inp = document.getElementById("chatTextInput");
@@ -1044,7 +1242,6 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
           const emptyPlaceholder = box.querySelector("p.text-center");
           if (emptyPlaceholder) emptyPlaceholder.remove();
 
-          // পুরোনো মেসেজ মুছে যাওয়া/ডিলিট চেক (শুধু তখনই রিবিল্ড, অন্যথায় DOM অপরিবর্তিত)
           const newIdSet = new Set(msgs.map(x => String(x.id)));
           let needsRebuild = false;
           for (const oldId of plgRenderedSigs.keys()) {
@@ -1146,7 +1343,6 @@ async def get_client_widget(user_doc: dict, cfg: dict, p_cfg: dict):
         if (typeof origOpenChat === "function") {
           await origOpenChat();
         }
-        plgChatOpen = true;
       };
 
       window.sendChatMessage = async function() {
