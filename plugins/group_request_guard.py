@@ -1,20 +1,20 @@
 import re, html, asyncio, time, uuid
 from datetime import datetime, timedelta, timezone
-from aiogram import types, F
+from aiogram import types, F, Dispatcher
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ChatPermissions
 
 PLUGIN_META = {
     "id": "group_request_guard",
     "name": "🛡️ Request Group Auto-Manager",
-    "version": "1.0",
+    "version": "1.1",
     "description": "গ্রুপে অটো মুভি সার্চ, রিকোয়েস্ট সিস্টেম, ১৫ মিনিট অটো-ডিলিট (পেন্ডিং রিকোয়েস্ট বাদে), জয়েন মেসেজ ক্লিনার ও অ্যান্টি-লিংক ১৫-২০ মিনিট মিউট।",
     "default_enabled": True,
     "ui_slot": "",
     "config_schema": [
         {
             "key": "allowed_group_ids",
-            "label": "রিকোয়েস্ট গ্রুপ ID সমূহ (প্রতি লাইনে ১টি, যেমন: -1001234567890)",
+            "label": "রিকোয়েস্ট গ্রুপ ID সমূহ (প্রতি লাইনে ১টি, যেমন: -1001234567890)",
             "type": "textarea",
             "default": ""
         },
@@ -128,7 +128,6 @@ def _extract_link_count(message: types.Message, bot_uname: str) -> int:
         if mentions and count == 0:
             count += len(mentions)
 
-    # চ্যানেল বা অন্য জায়গা থেকে ফরওয়ার্ড করা প্রমোশনাল পোস্ট চেক
     fwd_origin = getattr(message, "forward_origin", None)
     fwd_chat = getattr(message, "forward_from_chat", None)
     if fwd_chat is not None or (fwd_origin is not None and getattr(fwd_origin, "type", "") == "channel"):
@@ -141,12 +140,30 @@ def setup(ctx):
     main_ns = ctx.verify_telegram_init_data.__globals__
     bg_tasks = set()
     recent_welcomes = {}
+    cached_vcol = [None]
 
-    def _get_videos_col():
-        col = getattr(ctx, "videos_col", None) or main_ns.get("videos_col") or main_ns.get("movies_col")
-        if col is not None:
-            return col
-        return ctx.users_col.database["videos"]
+    async def _get_videos_col():
+        if cached_vcol[0] is not None:
+            return cached_vcol[0]
+
+        for attr in ("videos_col", "movies_col", "video_col", "content_col"):
+            col = getattr(ctx, attr, None) or main_ns.get(attr)
+            if col is not None:
+                cached_vcol[0] = col
+                return col
+
+        db = ctx.users_col.database
+        try:
+            names = await db.list_collection_names()
+            for candidate in ("videos", "movies", "contents", "video", "movie"):
+                if candidate in names:
+                    cached_vcol[0] = db[candidate]
+                    return cached_vcol[0]
+        except Exception:
+            pass
+
+        cached_vcol[0] = db["videos"]
+        return cached_vcol[0]
 
     async def _get_bot_uname() -> str:
         uname = main_ns.get("BOT_USERNAME") or ctx.bot_username
@@ -188,7 +205,7 @@ def setup(ctx):
             return False
 
     async def _search_videos(query_text: str) -> list:
-        vcol = _get_videos_col()
+        vcol = await _get_videos_col()
         q1 = re.sub(r"\s+", " ", query_text).strip()
         if not q1:
             return []
@@ -246,8 +263,24 @@ def setup(ctx):
             return f"https://t.me/c/{s[4:]}/{message_id}"
         return ""
 
+    # ফিল্টার: শুধুমাত্র প্লাগিন চালু থাকলে এবং টার্গেট গ্রুপ হলে ম্যাচ করবে (নইলে মেইন বটে চলে যাবে)
+    async def _is_target_group_msg(message: types.Message) -> bool:
+        if message.chat.type not in ("group", "supergroup"):
+            return False
+        enabled, p_cfg = await ctx.get_plugin_config("group_request_guard")
+        if not enabled:
+            return False
+        allowed = _parse_group_ids(p_cfg.get("allowed_group_ids", ""))
+        if allowed and message.chat.id not in allowed:
+            return False
+        return True
+
+    async def _is_target_service_msg(message: types.Message) -> bool:
+        if not (message.new_chat_members or message.left_chat_member):
+            return False
+        return await _is_target_group_msg(message)
+
     # ================= ১. অ্যাডমিন কমান্ড =================
-    @ctx.bot_router.message(Command("grgstatus"))
     async def cmd_grg_status(message: types.Message):
         if not message.from_user or message.from_user.id not in ctx.ADMIN_IDS:
             return
@@ -256,16 +289,29 @@ def setup(ctx):
         if not g_ids and message.chat.type in ("group", "supergroup"):
             g_ids = {message.chat.id}
 
+        vcol = await _get_videos_col()
+        try:
+            v_count = await vcol.count_documents({})
+            db_info = f"<code>{html.escape(vcol.name)}</code> ({v_count} টি কন্টেন্ট)"
+        except Exception:
+            db_info = f"<code>{html.escape(vcol.name)}</code>"
+
+        hook_txt = "Priority Hook ✅" if hooked_dp else "Router Mode"
+
         if not g_ids:
             await message.reply(
-                f"🛡️ <b>Group Guard স্ট্যাটাস:</b> {'✅ Active' if enabled else '❌ Disabled'}\n"
-                "কোনো Group ID সেট করা নেই (সকল গ্রুপে চালু আছে বা গ্রুপে গিয়ে কমান্ডটি দিন)।",
+                f"🛡️ <b>Group Guard স্ট্যাটাস:</b> {'✅ Active' if enabled else '❌ Disabled'} ({hook_txt})\n"
+                f"🎬 <b>মুভি ডাটাবেস:</b> {db_info}\n"
+                "কোনো Group ID সেট করা নেই।",
                 parse_mode="HTML"
             )
             return
 
         me = await ctx.bot.get_me()
-        lines = [f"🛡️ <b>Group Auto-Manager স্ট্যাটাস:</b> {'✅ Active' if enabled else '❌ Disabled'}\n"]
+        lines = [
+            f"🛡️ <b>Group Auto-Manager স্ট্যাটাস:</b> {'✅ Active' if enabled else '❌ Disabled'} ({hook_txt})",
+            f"🎬 <b>মুভি ডাটাবেস:</b> {db_info}\n"
+        ]
         for gid in g_ids:
             try:
                 chat = await ctx.bot.get_chat(gid)
@@ -283,7 +329,6 @@ def setup(ctx):
 
         await message.reply("\n".join(lines), parse_mode="HTML")
 
-    @ctx.bot_router.message(Command("reqlist"))
     async def cmd_req_list(message: types.Message):
         if not message.from_user or message.from_user.id not in ctx.ADMIN_IDS:
             return
@@ -309,16 +354,8 @@ def setup(ctx):
         await message.reply("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
 
     # ================= ২. জয়েন / লেফট ক্লিনার ও ওয়েলকাম =================
-    @ctx.bot_router.message(
-        F.chat.type.in_({"group", "supergroup"}) & (F.new_chat_members | F.left_chat_member)
-    )
     async def on_group_service_msg(message: types.Message):
-        enabled, p_cfg = await ctx.get_plugin_config("group_request_guard")
-        if not enabled:
-            return
-        allowed = _parse_group_ids(p_cfg.get("allowed_group_ids", ""))
-        if allowed and message.chat.id not in allowed:
-            return
+        _, p_cfg = await ctx.get_plugin_config("group_request_guard")
 
         if p_cfg.get("delete_join_left", True):
             try:
@@ -362,21 +399,13 @@ def setup(ctx):
                     print(f"[GRG Welcome Warn] {e}")
 
     # ================= ৩. অ্যান্টি-লিংক + অটো সার্চ + রিকোয়েস্ট =================
-    @ctx.bot_router.message(F.chat.type.in_({"group", "supergroup"}))
     async def on_group_message(message: types.Message):
         if not message.from_user or message.from_user.is_bot:
             return
-        # অ্যানোনিমাস অ্যাডমিন বা লিংকড চ্যানেলের অটো-পোস্ট হলে ধরবে না
         if message.sender_chat or getattr(message, "is_automatic_forward", False):
             return
 
-        enabled, p_cfg = await ctx.get_plugin_config("group_request_guard")
-        if not enabled:
-            return
-        allowed = _parse_group_ids(p_cfg.get("allowed_group_ids", ""))
-        if allowed and message.chat.id not in allowed:
-            return
-
+        _, p_cfg = await ctx.get_plugin_config("group_request_guard")
         uid = message.from_user.id
         chat_id = message.chat.id
         is_admin = await _is_group_admin(chat_id, uid)
@@ -488,7 +517,6 @@ def setup(ctx):
 
             try:
                 sent = await message.reply(reply_txt, parse_mode="HTML", reply_markup=kb)
-                # মুভি পাওয়া গেলে ১৫ মিনিট পর বট ও ইউজারের সার্চ মেসেজ ডিলিট হয়ে যাবে
                 _schedule_delete(chat_id, [sent.message_id, message.message_id], del_found_sec)
             except Exception as e_rep:
                 print(f"[GRG Reply Warn] {e_rep}")
@@ -528,7 +556,6 @@ def setup(ctx):
             print(f"[GRG NotFound Warn] {e_nf}")
 
     # ================= ৪. রিকোয়েস্ট ও অ্যাডমিন বাটন হ্যান্ডলার =================
-    @ctx.bot_router.callback_query(F.data.startswith("grg:"))
     async def on_grg_callback(call: types.CallbackQuery):
         parts = call.data.split(":")
         action = parts[1] if len(parts) > 1 else ""
@@ -572,7 +599,6 @@ def setup(ctx):
 
             await call.answer("✅ আপনার রিকোয়েস্ট অ্যাডমিনের কাছে পাঠানো হয়েছে!", show_alert=True)
 
-            # সব অ্যাডমিনের ইনবক্সে নোটিফিকেশন পাঠানো
             uname_str = f"@{rdata['username']}" if rdata.get("username") else "নেই"
             jump = rdata.get("jump_url", "")
             admin_txt = (
@@ -638,7 +664,6 @@ def setup(ctx):
                     parse_mode="HTML",
                     reply_markup=grp_kb
                 )
-                # যেহেতু অ্যাডমিন রিকোয়েস্ট সম্পন্ন করেছে, তাই এখন ১৫ মিনিট পর গ্রুপ থেকে মুছে যাবে
                 _schedule_delete(rdata["chat_id"], [rdata["bot_msg_id"], rdata["user_msg_id"]], del_sec)
             except Exception as e_ed:
                 print(f"[GRG Admin Edit Warn] {e_ed}")
@@ -664,3 +689,41 @@ def setup(ctx):
             except Exception:
                 pass
             await call.answer("সফল হয়েছে!")
+
+    # ================= হ্যান্ডলার রেজিস্ট্রেশন (Priority Hook) =================
+    root_dp = main_ns.get("dp")
+    if not isinstance(root_dp, Dispatcher):
+        root_dp = next((v for v in main_ns.values() if isinstance(v, Dispatcher)), None)
+
+    hooked_dp = False
+    if root_dp is not None:
+        try:
+            def _reg_front(observer, items):
+                added = []
+                for cb, flts in items:
+                    before = len(observer.handlers)
+                    observer.register(cb, *flts)
+                    added.extend(observer.handlers[before:])
+                    del observer.handlers[before:]
+                observer.handlers[:0] = added
+
+            _reg_front(root_dp.message, [
+                (cmd_grg_status, (Command("grgstatus"),)),
+                (cmd_req_list, (Command("reqlist"),)),
+                (on_group_service_msg, (_is_target_service_msg,)),
+                (on_group_message, (_is_target_group_msg,))
+            ])
+            _reg_front(root_dp.callback_query, [
+                (on_grg_callback, (F.data.startswith("grg:"),))
+            ])
+            hooked_dp = True
+            print("[GRG] Priority handlers hooked onto root Dispatcher.")
+        except Exception as e_hook:
+            print(f"[GRG Hook Warn] {e_hook}")
+
+    if not hooked_dp:
+        ctx.bot_router.message.register(cmd_grg_status, Command("grgstatus"))
+        ctx.bot_router.message.register(cmd_req_list, Command("reqlist"))
+        ctx.bot_router.message.register(on_group_service_msg, _is_target_service_msg)
+        ctx.bot_router.message.register(on_group_message, _is_target_group_msg)
+        ctx.bot_router.callback_query.register(on_grg_callback, F.data.startswith("grg:"))
