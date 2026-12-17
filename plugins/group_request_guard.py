@@ -7,7 +7,7 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ChatPermis
 PLUGIN_META = {
     "id": "group_request_guard",
     "name": "🛡️ Request Group Auto-Manager",
-    "version": "1.1",
+    "version": "1.2",
     "description": "গ্রুপে অটো মুভি সার্চ, রিকোয়েস্ট সিস্টেম, ১৫ মিনিট অটো-ডিলিট (পেন্ডিং রিকোয়েস্ট বাদে), জয়েন মেসেজ ক্লিনার ও অ্যান্টি-লিংক ১৫-২০ মিনিট মিউট।",
     "default_enabled": True,
     "ui_slot": "",
@@ -147,7 +147,9 @@ def setup(ctx):
             return cached_vcol[0]
 
         for attr in ("videos_col", "movies_col", "video_col", "content_col"):
-            col = getattr(ctx, attr, None) or main_ns.get(attr)
+            col = getattr(ctx, attr, None)
+            if col is None:
+                col = main_ns.get(attr)
             if col is not None:
                 cached_vcol[0] = col
                 return col
@@ -263,7 +265,6 @@ def setup(ctx):
             return f"https://t.me/c/{s[4:]}/{message_id}"
         return ""
 
-    # ফিল্টার: শুধুমাত্র প্লাগিন চালু থাকলে এবং টার্গেট গ্রুপ হলে ম্যাচ করবে (নইলে মেইন বটে চলে যাবে)
     async def _is_target_group_msg(message: types.Message) -> bool:
         if message.chat.type not in ("group", "supergroup"):
             return False
